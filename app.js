@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.8.2';
+  const APP_VERSION = '1.8.3';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -896,8 +896,7 @@
   const HOJA_PLANILLA = { 'ABASTECIMIENTO': 'FARMACIA', 'PASTA, CEPILLO Y DEDAL': 'BODEGA' };
   function cargarJSZip() {
     if (window.JSZip) return Promise.resolve();
-    return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
-      sc.onload = ok; sc.onerror = () => mal(new Error('No se pudo cargar el lector de Excel. Revise su conexión.')); document.head.appendChild(sc); });
+    return cargarLib('jszip.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', 'el lector de imágenes de Excel');
   }
   async function imagenesDeXlsx(file) {
     const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -926,17 +925,21 @@
     return res;
   }
   /* ---- Clasificación (categoría y visibilidad) por Excel ---- */
+  // Librerías: primero la copia incluida en la app (carpeta lib del sitio); si no está, el CDN público como respaldo.
+  function cargarScript(src) {
+    return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = () => { sc.remove(); mal(); }; document.head.appendChild(sc); });
+  }
+  async function cargarLib(archivo, cdn, nombre) {
+    try { await cargarScript('lib/' + archivo); }
+    catch (e) { try { await cargarScript(cdn); } catch (e2) { throw new Error('No se pudo cargar ' + nombre + '. Verifique que la carpeta lib esté subida a GitHub y recargue la app.'); } }
+  }
   function cargarXLSX() {
     if (window.XLSX) return Promise.resolve();
-    return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
-      sc.onload = ok; sc.onerror = () => mal(new Error('No se pudo cargar el lector de Excel. Revise su conexión.')); document.head.appendChild(sc); });
-  }
-  function cargarScript(src) {
-    return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = () => mal(new Error('No se pudo cargar el generador de PDF. Revise su conexión.')); document.head.appendChild(sc); });
+    return cargarLib('xlsx.full.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'el lector de Excel');
   }
   async function cargarPDF() {
-    if (!(window.jspdf && window.jspdf.jsPDF)) await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js');
-    if (!window.jspdf.jsPDF.API.autoTable) await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+    if (!(window.jspdf && window.jspdf.jsPDF)) await cargarLib('jspdf.umd.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js', 'el generador de PDF');
+    if (!window.jspdf.jsPDF.API.autoTable) await cargarLib('jspdf.plugin.autotable.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js', 'el generador de PDF');
   }
   const etiquetaPlanilla = p => p.planilla === 'FARMACIA' ? 'Farmacia fila ' + p.fila : (p.planilla === 'BODEGA' ? 'Bodega Central fila ' + p.fila : 'Sin planilla');
   async function descargarClasificacion() {
