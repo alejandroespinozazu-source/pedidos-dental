@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.8.1';
+  const APP_VERSION = '1.8.2';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -387,6 +387,7 @@
     if (!f.prepLunes) f.prepLunes = isoD(lunesDe(new Date()));
     f.prepAgrupar = f.prepAgrupar || 'BTP'; f.prepIncluir = f.prepIncluir || 'PENDIENTES';
     const lun = f.prepLunes, dom = masDias(lun, 6), actual = lun === isoD(lunesDe(new Date()));
+    cargarPDF().catch(() => {});
     V(`<div class="tarjeta"><p class="muted">Lista de lo que se debe preparar en bodega, separada por box, turno y programa. Al imprimir, cada grupo sale en una hoja distinta.</p>
       <div class="fila" style="align-items:center"><button class="btn sec chico" onclick="App.semana(-1)" title="Semana anterior">◀</button>
         <div class="col" style="text-align:center"><b>Semana del ${fecha(lun)} al ${fecha(dom)}</b> ${actual ? '<span class="estado e-verde">Semana actual</span>' : `<button class="btn sec chico" onclick="App.semana(0)">Ir a la actual</button>`}</div>
@@ -395,7 +396,7 @@
         <div class="col"><label>Separar por</label><select onchange="App.filtrar('prepAgrupar', this.value)">${SEPARAR.map(x => `<option value="${x[0]}" ${f.prepAgrupar === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('')}</select></div>
         <div class="col"><label>Incluir</label><select onchange="App.filtrar('prepIncluir', this.value)"><option value="PENDIENTES">Solo pendientes de entrega</option><option value="TODAS" ${f.prepIncluir === 'TODAS' ? 'selected' : ''}>Todas (también las entregadas)</option></select></div></div>
       <div class="fila" style="margin-top:10px"><button class="btn" id="prBtnImp" onclick="App.imprimirPreparacion()">🖨 Imprimir marcados</button><button class="btn sec" id="prBtnXls" onclick="App.excelPreparacion()">⬇ Excel de marcados</button></div>
-      <p class="muted pequeno">Cada grupo marcado sale en una hoja distinta. Use las casillas de cada grupo para elegir cuáles imprimir.</p></div>
+      <p class="muted pequeno">Se genera un PDF tamaño carta, con letra grande y cada grupo marcado en una hoja distinta. Use las casillas de cada grupo para elegir cuáles imprimir.</p></div>
       <div id="prOut"><div class="vacio"><div class="spinner"></div></div></div>`);
     await intentar(async () => {
       const P = await api('preparacion', { desde: lun, hasta: dom, incluir: f.prepIncluir }, { silencioso: true });
@@ -452,24 +453,85 @@
       S.inicio = null; cargarInicio(); vPreparar();
     });
   }
-  function imprimirPreparacion() {
+  // PDF tamaño carta (612 × 792 pt), letra grande, una hoja por grupo marcado. Igual en celular y computador.
+  async function imprimirPreparacion() {
     const G = prepMarcados(), P = S.prep;
     if (!S.prepGrupos || !S.prepGrupos.length) return toast('No hay solicitudes para imprimir en esta semana.', true);
     if (!G.length) return toast('Marque al menos un grupo para imprimir.', true);
-    const todas = S.filtro.prepIncluir === 'TODAS', btp = S.filtro.prepAgrupar === 'BTP', ahora = new Date();
-    const impreso = String(ahora.getDate()).padStart(2, '0') + '/' + String(ahora.getMonth() + 1).padStart(2, '0') + '/' + ahora.getFullYear() + ' ' + String(ahora.getHours()).padStart(2, '0') + ':' + String(ahora.getMinutes()).padStart(2, '0');
-    let el = $('#imprimir'); if (!el) { el = document.createElement('div'); el.id = 'imprimir'; document.body.appendChild(el); }
-    el.innerHTML = G.map(g => `<section class="hoja">
-      <div class="h-cab"><div><b>${esc(P.unidad)}</b><br>Preparación de entregas · Bodega dental</div><div class="h-der">Semana del ${fecha(P.desde)} al ${fecha(P.hasta)}<br>Impreso ${impreso}</div></div>
-      <h1>${esc(g.titulo)}</h1><p class="h-sub">${g.sols.length} solicitud${g.sols.length === 1 ? '' : 'es'} · ${g.prods.length} producto${g.prods.length === 1 ? '' : 's'}${todas ? '' : ' · pendientes de entrega'}</p>
-      <table class="h-tab"><thead><tr><th style="width:5%">N°</th><th>Producto (AVIS)</th><th style="width:14%">Cantidad</th><th style="width:13%">Equivale a</th><th style="width:10%">Preparado</th><th style="width:12%">Entregado</th></tr></thead><tbody>
-      ${g.prods.map((p, i) => `<tr><td class="c">${i + 1}</td><td>${esc(p.nombre)}</td><td class="n"><b>${p.solicitada} UD</b></td><td class="n">${esc(equiv(p))}</td><td class="c"><span class="cuad"></span></td><td class="c">${todas && p.hayEnt ? p.entregada + ' UD' : '<span class="cuad"></span>'}</td></tr>`).join('')}</tbody></table>
-      <h3>Solicitudes incluidas</h3>
-      <table class="h-tab h-sol"><thead><tr><th style="width:11%">Solicitud</th><th style="width:15%">Fecha</th><th style="width:22%">Solicitado por</th>${btp ? '' : '<th>Box · turno · programa</th>'}<th style="width:10%">Prioridad</th><th>Comentario</th></tr></thead><tbody>
-      ${g.sols.map(s => `<tr><td>${esc(s.id)}</td><td>${fecha(s.fecha, true)}</td><td>${esc(s.nombre)}</td>${btp ? '' : `<td>${esc([s.box, s.turno, s.programa].filter(Boolean).join(' · '))}</td>`}<td>${s.prioridad === 'URGENTE' ? '<b>URGENTE</b>' : 'Normal'}</td><td>${esc(s.comentario || '')}</td></tr>`).join('')}</tbody></table>
-      <div class="h-firmas"><div>Preparado por</div><div>Recibido por</div><div>Fecha y hora de entrega</div></div>
-      <p class="h-nota">Después de entregar, registrar en la app: Solicitudes → Preparar entregas de la semana → “Entregado”.</p></section>`).join('');
-    setTimeout(() => window.print(), 50);
+    const listo = window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API.autoTable;
+    const ventana = listo && !matchMedia('(pointer:coarse)').matches ? null : undefined;
+    await intentar(async () => {
+      await cargarPDF();
+      const doc = pdfPreparacion(G, P), nombre = 'Pedidos_Dental_Semana_' + fecha(P.desde).slice(0, 5).replace('/', '-') + '_al_' + fecha(P.hasta).slice(0, 5).replace('/', '-') + '_Carta.pdf';
+      // en computador se abre el PDF listo para imprimir; en celular (o si el navegador bloquea la ventana) se descarga
+      let abierto = false;
+      if (ventana === null) { try { doc.autoPrint(); abierto = !!window.open(doc.output('bloburl'), '_blank'); } catch (e) { abierto = false; } }
+      if (!abierto) { doc.save(nombre); toast('PDF descargado: ' + nombre); }
+    });
+  }
+  function pdfPreparacion(G, P) {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'pt', format: 'letter', orientation: 'portrait' });
+    const M = 34, W = 612, H = 792, AZUL = [31, 78, 121], TIT = [36, 89, 145], GRIS = [90, 90, 90];
+    const todas = S.filtro.prepIncluir === 'TODAS', btp = S.filtro.prepAgrupar === 'BTP', a = new Date();
+    const dos = n => String(n).padStart(2, '0');
+    const impreso = dos(a.getDate()) + '/' + dos(a.getMonth() + 1) + '/' + a.getFullYear() + ' ' + dos(a.getHours()) + ':' + dos(a.getMinutes());
+    const limpio = t => String(t == null ? '' : t).replace(/[→⟶]/g, '>').replace(/[^\x00-\xFF‘’“”–—…•]/g, '');
+    const cabecera = () => {
+      doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5); doc.text(limpio(P.unidad), M, M + 12);
+      doc.setFont('helvetica', 'normal'); doc.text('Preparación de entregas · Bodega dental', M, M + 27);
+      doc.text('Semana del ' + fecha(P.desde) + ' al ' + fecha(P.hasta), W - M, M + 12, { align: 'right' });
+      doc.text('Impreso ' + impreso, W - M, M + 27, { align: 'right' });
+      doc.setDrawColor(...AZUL); doc.setLineWidth(1.5); doc.line(M, M + 36, W - M, M + 36);
+    };
+    G.forEach((g, gi) => {
+      if (gi) doc.addPage();
+      cabecera();
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(...TIT);
+      const tit = doc.splitTextToSize(limpio(g.titulo), W - 2 * M); doc.text(tit, M, M + 66);
+      let y = M + 66 + (tit.length - 1) * 25;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(13); doc.setTextColor(...GRIS);
+      doc.text(g.sols.length + ' solicitud' + (g.sols.length === 1 ? '' : 'es') + ' · ' + g.prods.length + ' producto' + (g.prods.length === 1 ? '' : 's') + (todas ? '' : ' · pendientes de entrega'), M, y + 20);
+      doc.autoTable({
+        startY: y + 32, margin: { left: M, right: M, top: M + 50, bottom: M + 20 },
+        head: [['N°', 'Producto (AVIS)', 'Cantidad', 'Equivale a', 'Preparado', 'Entregado']],
+        body: g.prods.map((p, i) => [i + 1, limpio(p.nombre), p.solicitada + ' UD', limpio(equiv(p)), '', todas && p.hayEnt ? p.entregada + ' UD' : '']),
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 11, textColor: 20, cellPadding: { top: 5, bottom: 5, left: 5, right: 5 }, lineColor: [150, 150, 150], lineWidth: 0.6, valign: 'middle', minCellHeight: 20 },
+        headStyles: { fillColor: [230, 237, 245], textColor: 20, fontStyle: 'bold', fontSize: 10 },
+        columnStyles: { 0: { cellWidth: 26, halign: 'center' }, 1: { cellWidth: 'auto' }, 2: { cellWidth: 52, halign: 'right', fontStyle: 'bold' }, 3: { cellWidth: 60, halign: 'right' }, 4: { cellWidth: 62, halign: 'center' }, 5: { cellWidth: 62, halign: 'center' } },
+        didDrawCell: d => { if (d.section === 'body' && (d.column.index === 4 || (d.column.index === 5 && !d.cell.raw))) { const s = 13; doc.setDrawColor(0); doc.setLineWidth(1); doc.rect(d.cell.x + (d.cell.width - s) / 2, d.cell.y + (d.cell.height - s) / 2, s, s); } },
+        didDrawPage: d => { if (d.pageNumber > 1) cabecera(); }
+      });
+      y = doc.lastAutoTable.finalY + 26;
+      // «Solicitudes incluidas» y las firmas van juntas: si no caben en lo que queda de la hoja, pasan a la siguiente
+      const alto = 20 + (g.sols.length + 1) * 21 + g.sols.filter(x => (x.comentario || '').length > 45).length * 12 + 100;
+      if (y + alto > H - M - 20) { doc.addPage(); cabecera(); y = M + 66; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(...TIT); doc.text('Solicitudes incluidas', M + 4, y);
+      doc.autoTable({
+        startY: y + 8, margin: { left: M, right: M, top: M + 50, bottom: M + 20 },
+        head: [['Solicitud', 'Fecha', 'Solicitado por'].concat(btp ? [] : ['Box · turno · programa']).concat(['Prioridad', 'Comentario'])],
+        body: g.sols.map(s => [s.id, fecha(s.fecha, true), limpio(s.nombre)].concat(btp ? [] : [limpio([s.box, s.turno, s.programa].filter(Boolean).join(' · '))]).concat([s.prioridad === 'URGENTE' ? 'URGENTE' : 'Normal', limpio(s.comentario || '')])),
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 10, textColor: 20, cellPadding: 5, lineColor: [150, 150, 150], lineWidth: 0.6, valign: 'middle' },
+        headStyles: { fillColor: [230, 237, 245], textColor: 20, fontStyle: 'bold', fontSize: 10 },
+        columnStyles: { 0: { cellWidth: 70 }, 1: { cellWidth: 98 }, 2: { cellWidth: btp ? 105 : 90 } },
+        didParseCell: d => { if (d.section === 'body' && d.cell.raw === 'URGENTE') { d.cell.styles.textColor = [192, 57, 43]; d.cell.styles.fontStyle = 'bold'; } },
+        didDrawPage: d => { if (d.pageNumber > 1) cabecera(); }
+      });
+      y = doc.lastAutoTable.finalY + 52;
+      if (y > H - M - 50) { y = Math.max(doc.lastAutoTable.finalY + 30, H - M - 50); }
+      const ancho = (W - 2 * M - 2 * 22) / 3;
+      ['Preparado por', 'Recibido por', 'Fecha y hora de entrega'].forEach((t, k) => {
+        const x = M + k * (ancho + 22); doc.setDrawColor(0); doc.setLineWidth(0.8); doc.line(x, y, x + ancho, y);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(0); doc.text(t, x + ancho / 2, y + 14, { align: 'center' });
+      });
+      doc.setFontSize(10); doc.setTextColor(...GRIS);
+      doc.text('Después de entregar, registrar en la app: Solicitudes > Preparar entregas de la semana > “Entregado”.', M + 4, y + 40);
+    });
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(140); doc.text('Página ' + i + ' de ' + n, W - M, H - 16, { align: 'right' }); }
+    return doc;
   }
   async function excelPreparacion() {
     const G = prepMarcados(), P = S.prep;
@@ -868,6 +930,13 @@
     if (window.XLSX) return Promise.resolve();
     return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
       sc.onload = ok; sc.onerror = () => mal(new Error('No se pudo cargar el lector de Excel. Revise su conexión.')); document.head.appendChild(sc); });
+  }
+  function cargarScript(src) {
+    return new Promise((ok, mal) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = () => mal(new Error('No se pudo cargar el generador de PDF. Revise su conexión.')); document.head.appendChild(sc); });
+  }
+  async function cargarPDF() {
+    if (!(window.jspdf && window.jspdf.jsPDF)) await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js');
+    if (!window.jspdf.jsPDF.API.autoTable) await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
   }
   const etiquetaPlanilla = p => p.planilla === 'FARMACIA' ? 'Farmacia fila ' + p.fila : (p.planilla === 'BODEGA' ? 'Bodega Central fila ' + p.fila : 'Sin planilla');
   async function descargarClasificacion() {
