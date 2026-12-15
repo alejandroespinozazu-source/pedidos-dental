@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.9.4';
+  const APP_VERSION = '1.9.5';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -1237,13 +1237,14 @@
     const i = $('#calFile'); if (i) i.value = '';
   }
   /** En el paso 2 del corte: tipo y días a cubrir según la próxima fecha del calendario. */
-  function ctTipoCambio() {
+  function ctTipoCambio(p) {
+    p = p || 'ct';
     const C = S.ctCal; if (!C) return;
-    const f = $('#ctFecha').value, tipo = $('#ctTipo').value;
+    const f = $('#' + p + 'Fecha').value, tipo = $('#' + p + 'Tipo').value;
     const sig = C.fechas.filter(x => x.tipo === 'CENTRAL' && x.fecha > f)[0];
     const dias = sig ? Math.round((new Date(sig.fecha) - new Date(f)) / 864e5) : (tipo === 'REPASO' ? 15 : 30);
-    $('#ctDias').value = dias;
-    $('#ctExpl').innerHTML = (tipo === 'REPASO'
+    $('#' + p + 'Dias').value = dias;
+    $('#' + p + 'Expl').innerHTML = (tipo === 'REPASO'
       ? `<b>Repaso</b>: solo ${C.planillas_repaso.map(p => p === 'FARMACIA' ? 'Farmacia / Droguería' : 'Bodega Central').join(' y ')}, solo los ${C.esenciales.length} productos esenciales y solo lo que falte`
       : '<b>Pedido central</b>: las dos planillas completas') + (sig ? `, para cubrir <b>${dias} días</b> hasta el pedido central del ${fecha(sig.fecha)}.` : ` (no hay un pedido central siguiente en el calendario: se usan ${dias} días; ajústelo si corresponde).`)
       + (tipo === 'REPASO' && !C.esenciales.length ? ' <span class="estado e-rojo">Falta definir los esenciales en Más → Calendario de abastecimiento.</span>' : '');
@@ -1274,8 +1275,8 @@
           <p class="pequeno" id="ctExpl"></p>
           <p class="muted pequeno">Pedido sugerido = consumo diario × días a cubrir × (1 + % seguridad) − saldo, redondeado hacia arriba y nunca negativo. El consumo diario sale del informe AVIS (consumo ÷ días del período). Consumo y saldo se convierten a la unidad de cada planilla (ej. guantes en cajas de 100).${prox ? '' : ' <a href="#" onclick="App.ir(\'calendario\');return false">Cargar el calendario de abastecimiento</a>.'}</p>
           <p><button class="btn" onclick="App.crearCorte()">Generar corte</button></p>` : '<p class="muted">Primero importe un informe AVIS.</p>'}</div>
-        <div class="tarjeta"><h2>Cortes anteriores</h2>${cortes.length ? cortes.map(c => `<div class="item-sol"><span><b>${esc(c.id)}</b> <span class="estado ${TIPO_CAL[c.tipo][1]}">${TIPO_CAL[c.tipo][0]}</span>${c.fecha_entrega ? ' · ' + fecha(c.fecha_entrega) : ''} · informe ${fecha(c.desde)} al ${fecha(c.hasta)}<br><span class="muted pequeno">Creado ${fecha(c.creado, true)} por ${esc(c.creado_por)}</span></span>
-          <span><span class="estado ${{ BORRADOR: 'e-amarillo', CONFORME: 'e-azul', ENVIADO_PARCIAL: 'e-azul', ENVIADO_TODO: 'e-verde' }[c.estado] || 'e-gris'}">${esc(c.estado.replace('_', ' '))}</span><br><button class="btn sec chico" style="margin-top:4px" onclick="App.abrirCorte('${c.id}')">Abrir</button></span></div>`).join('') : '<p class="muted">Sin cortes aún.</p>'}</div>`);
+        <div class="tarjeta"><h2>Cortes anteriores</h2>${cortes.length ? cortes.map(c => `<div class="item-sol"><span><b>${esc(c.id)}</b> <span class="estado ${TIPO_CAL[c.tipo][1]}">${TIPO_CAL[c.tipo][0]}</span>${c.fecha_entrega ? ' · ' + fecha(c.fecha_entrega) : ''} · informe ${fecha(c.desde)} al ${fecha(c.hasta)}<br><span class="muted pequeno">Creado ${fecha(c.creado, true)} por ${esc(c.creado_por)}${c.rehecho_por ? ' · rehecho ' + fecha(c.fecha_rehecho, true) + ' por ' + esc(c.rehecho_por) : ''}</span></span>
+          <span><span class="estado ${{ BORRADOR: 'e-amarillo', CONFORME: 'e-azul', ENVIADO_PARCIAL: 'e-azul', ENVIADO_TODO: 'e-verde' }[c.estado] || 'e-gris'}">${esc(c.estado.replace('_', ' '))}</span><br><span class="fila" style="margin-top:4px;gap:4px"><button class="btn sec chico" onclick="App.abrirCorte('${c.id}')">Abrir</button><button class="btn sec chico" title="Volver a calcular" onclick="App.rehacerCorteForm('${c.id}')">↻ Rehacer</button><button class="btn peligro chico" title="Eliminar corte" onclick="App.eliminarCorte('${c.id}')">🗑</button></span></span></div>`).join('') : '<p class="muted">Sin cortes aún.</p>'}</div>`);
       if ($('#ctTipo')) ctTipoCambio();
     });
   }
@@ -1366,13 +1367,15 @@
     const env = pl => c.enviado_a && c.enviado_a[pl] ? `<span class="estado e-verde">Enviado ${fecha(c.enviado_a[pl].fecha, true)}</span>` : '';
     V(`<div class="tarjeta"><div class="fila entre"><div><h2 style="margin:0">${esc(c.id)} · ${fecha(c.desde)} al ${fecha(c.hasta)}</h2>
         <span class="estado ${TIPO_CAL[c.tipo][1]}">${TIPO_CAL[c.tipo][0]}</span>${c.fecha_entrega ? ' <b>' + esc(diaLargo(c.fecha_entrega)) + '</b>' : ''}${c.dias_cubrir ? ` · cubre ${c.dias_cubrir} días${c.proximo_central ? ' (hasta el central del ' + fecha(c.proximo_central) + ')' : ''}` : ''}<br>
-        <span class="muted">Seguridad ${c.seguridad} % · ${esc(c.estado.replace('_', ' '))}${c.conforme_por ? ' · conforme por ' + esc(c.conforme_por) : ''}${c.tipo === 'REPASO' ? ' · solo esenciales; el resto queda en 0' : ''}</span></div>
+        <span class="muted">Seguridad ${c.seguridad} % · ${esc(c.estado.replace('_', ' '))}${c.conforme_por ? ' · conforme por ' + esc(c.conforme_por) : ''}${c.tipo === 'REPASO' ? ' · solo esenciales; el resto queda en 0' : ''}${c.rehecho_por ? '<br>↻ Rehecho por ' + esc(c.rehecho_por) + ' el ' + fecha(c.fecha_rehecho, true) : ''}${(c.envio_anterior || []).length ? ' · <b>ya se había enviado</b> ' + c.envio_anterior.map(e => fecha(e.fecha, true)).join(', ') + ': debe enviarse de nuevo' : ''}</span></div>
         <button class="btn sec chico" onclick="App.salirCorte()">← Volver</button></div>
       <div class="fila" style="margin-top:10px">
         ${edit ? `<button class="btn chico" ${nCambios ? '' : 'disabled'} onclick="App.guardarCorte()">Guardar cambios${nCambios ? ' (' + nCambios + ')' : ''}</button>
           <button class="btn ok chico" onclick="App.conformarCorte()">✓ Conforme: generar planillas</button>
-          <button class="btn peligro chico" onclick="App.eliminarCorte()">Eliminar borrador</button>`
+`
         : `<button class="btn ok chico" onclick="App.enviarCorteForm()">✉ Enviar por correo</button>${c.estado !== 'ENVIADO_TODO' ? '<button class="btn sec chico" onclick="App.reabrirCorte()">Reabrir para editar</button>' : ''}`}
+        <button class="btn sec chico" onclick="App.rehacerCorteForm()">↻ Rehacer corte</button>
+        <button class="btn peligro chico" onclick="App.eliminarCorte()">🗑 Eliminar corte</button>
         <button class="btn sec chico" onclick="App.verFaltantes('${String(c.desde).slice(0, 10)}','${String(c.hasta).slice(0, 10)}')">🚫 No despachado en el período</button></div>
       ${!edit ? `<p>${c.planillas.map(pl => (pl === 'FARMACIA' ? 'Farmacia/Droguería: ' : 'Bodega Central: ') + archivos(pl) + ' ' + env(pl)).join('<br>')}</p>` : ''}</div>
       <div class="chips" style="margin-bottom:8px">
@@ -1397,7 +1400,65 @@
     await intentar(async () => { S.corte = await api('conformarCorte', { id: S.corte.id }); toast('Planillas generadas. Revíselas y luego envíelas.'); pintarCorte(); });
   }
   async function reabrirCorte() { await intentar(async () => { S.corte = await api('guardarCorte', { id: S.corte.id, reabrir: true }); pintarCorte(); }); }
-  async function eliminarCorte() { if (!confirm('¿Eliminar este borrador de corte?')) return; await intentar(async () => { await api('eliminarCorte', { id: S.corte.id }); S.corte = null; vCorte(); }); }
+  const ENVIADO = c => String(c.estado).indexOf('ENVIADO') === 0;
+  async function corteDe(id) { return id && (!S.corte || S.corte.id !== id) ? api('corte', { id }) : S.corte; }
+  /** Rehacer: vuelve a calcular el corte con otros parámetros (u otro informe AVIS), en cualquier estado. Conserva el N° del corte. */
+  async function rehacerCorteForm(id) {
+    if (!id && S.corte && Object.keys(S.cambiosCorte || {}).length && !confirm('Hay cambios sin guardar en este corte. ¿Descartarlos y continuar? (Para conservarlos, presione Cancelar y luego «Guardar cambios».)')) return;
+    await intentar(async () => {
+      const [c, imps, cal] = await Promise.all([corteDe(id), api('importesAvis', {}, { silencioso: true }), api('calendario', {}, { silencioso: true }).catch(() => null)]);
+      S.ctCal = cal; S.rhCorte = c;
+      const editados = (c.items || []).filter(i => (i.pedido !== null && i.pedido !== i.pedido_sugerido)).length;
+      const f = c.fecha_entrega ? c.fecha_entrega.split('/').reverse().join('-') : isoD(new Date());
+      modal(`<h2>↻ Rehacer ${esc(c.id)}</h2>
+        <p class="muted">Se vuelve a calcular con los datos que elija. El corte conserva su número y queda en <b>borrador</b>${c.estado !== 'BORRADOR' ? '; las planillas generadas se reemplazan al marcarlo conforme de nuevo' : ''}.</p>
+        ${ENVIADO(c) ? `<p class="aviso">Este corte <b>ya se envió por correo</b> (${Object.keys(c.enviado_a || {}).map(p => p === 'FARMACIA' ? 'Droguería' : 'Bodega Central').join(' y ')}). Al rehacerlo quedará como no enviado y deberá enviarlo otra vez; el envío anterior queda registrado.</p>
+          <label class="check"><input type="checkbox" id="rhForzar"> Entiendo, quiero rehacerlo</label>` : ''}
+        <label>Informe AVIS</label><select id="rhImp">${imps.map(i => `<option value="${i.id}" ${i.id === c.importe_id ? 'selected' : ''}>${fecha(i.desde)} al ${fecha(i.hasta)} (${i.id})</option>`).join('')}</select>
+        <div class="fila"><div class="col"><label>Tipo de pedido</label><select id="rhTipo" onchange="App.ctTipoCambio('rh')"><option value="CENTRAL" ${c.tipo === 'CENTRAL' ? 'selected' : ''}>Pedido central</option><option value="REPASO" ${c.tipo === 'REPASO' ? 'selected' : ''}>Repaso</option></select></div>
+          <div class="col"><label>Fecha del calendario</label><input type="date" id="rhFecha" value="${f}" onchange="App.ctTipoCambio('rh')"></div></div>
+        <div class="fila"><div class="col"><label>Días a cubrir</label><input type="number" id="rhDias" min="1" max="120" value="${c.dias_cubrir || ''}"></div>
+          <div class="col"><label>% de seguridad</label><input type="number" id="rhSeg" min="0" max="300" value="${c.seguridad}"></div></div>
+        <p class="pequeno" id="rhExpl"></p>
+        <label class="check"><input type="checkbox" id="rhCons" ${editados ? 'checked' : ''}> Conservar lo escrito a mano (pedidos distintos del sugerido y observaciones)${editados ? ` · ${editados} ${editados === 1 ? 'pedido editado' : 'pedidos editados'}` : ''}</label>
+        <p class="muted pequeno">Sin marcar, todo vuelve al pedido sugerido. Consumo y saldo siempre se toman del informe AVIS elegido.</p>
+        <div class="fila"><button class="btn sec" onclick="App.cerrarModal()">Cancelar</button><button class="btn ok" onclick="App.rehacerCorte()">↻ Rehacer corte</button></div>`);
+      if (cal) { const d = $('#rhDias').value; ctTipoCambio('rh'); if (d && c.dias_cubrir) $('#rhDias').value = d; }
+    });
+  }
+  async function rehacerCorte() {
+    const c = S.rhCorte; if (!c) return;
+    if ($('#rhForzar') && !$('#rhForzar').checked) return toast('Marque la confirmación: el corte ya fue enviado.', true);
+    await intentar(async () => {
+      const r = await api('rehacerCorte', { id: c.id, importe_id: $('#rhImp').value, tipo: $('#rhTipo').value, fecha_entrega: $('#rhFecha').value, dias_cubrir: $('#rhDias').value,
+        seguridad: $('#rhSeg').value, conservar: $('#rhCons').checked, forzar: !!$('#rhForzar') });
+      cerrarModal(); S.corte = r; S.cambiosCorte = {}; S.filtro.corteTab = r.planillas[0];
+      toast(`${r.id} rehecho${r.rehecho.conservados ? ' · ' + r.rehecho.conservados + ' líneas a mano conservadas' : ''}${r.rehecho.archivos_papelera ? ' · planillas anteriores a la papelera de Drive' : ''}.`);
+      if (S.vista !== 'corte') ir('corte'); else pintarCorte();
+    });
+  }
+  /** Eliminar un corte en cualquier estado. Si ya se envió o tiene recepciones, pide escribir BORRAR. */
+  async function eliminarCorte(id) {
+    await intentar(async () => {
+      const c = await corteDe(id);
+      const grave = ENVIADO(c);
+      modal(`<h2>🗑 Eliminar ${esc(c.id)}</h2>
+        <p>${TIPO_CAL[c.tipo][0]}${c.fecha_entrega ? ' · ' + esc(diaLargo(c.fecha_entrega)) : ''} · informe ${fecha(c.desde)} al ${fecha(c.hasta)} · <b>${esc(c.estado.replace('_', ' '))}</b></p>
+        <p class="muted">Se borran el corte y sus líneas. ${grave ? 'Como ya se envió, las planillas de Drive se conservan como respaldo de lo enviado.' : (c.archivos && Object.keys(c.archivos).length ? 'Las planillas generadas en Drive se envían a la papelera.' : '')} Si tiene recepciones, estas se conservan con su comparación.</p>
+        ${grave ? '<p class="aviso">Este corte ya se envió por correo. Escriba <b>BORRAR</b> para confirmar.</p><input id="elCorte" placeholder="BORRAR" autocomplete="off">' : ''}
+        <div class="fila" style="margin-top:10px"><button class="btn sec" onclick="App.cerrarModal()">Cancelar</button><button class="btn peligro" onclick="App.eliminarCorteOk('${c.id}', ${grave})">Eliminar</button></div>`);
+    });
+  }
+  async function eliminarCorteOk(id, grave) {
+    if (grave && ($('#elCorte').value || '').trim().toUpperCase() !== 'BORRAR') return toast('Escriba BORRAR para confirmar.', true);
+    await intentar(async () => {
+      let r;
+      try { r = await api('eliminarCorte', { id, forzar: grave }); }
+      catch (e) { if (/Confirme/.test(e.message) && confirm(e.message + '\n\n¿Eliminar de todas formas?')) r = await api('eliminarCorte', { id, forzar: true }); else throw e; }
+      cerrarModal(); if (S.corte && S.corte.id === id) S.corte = null;
+      toast(id + ' eliminado' + (r.recepciones && r.recepciones.length ? ' (se conservan ' + r.recepciones.join(', ') + ')' : '') + '.'); vCorte();
+    });
+  }
   function salirCorte() { if (Object.keys(S.cambiosCorte).length && !confirm('Hay cambios sin guardar. ¿Salir igual?')) return; S.corte = null; S.cambiosCorte = {}; vCorte(); }
   function enviarCorteForm() {
     const c = S.corte;
@@ -2078,7 +2139,7 @@
 
   window.App = { calCampo, calQuitar, calAgregar, calBuscar, calEsencial, calProponer, calNinguno, calPlanillas, guardarCalendario, guardarEsenciales, importarCalendario, ctTipoCambio, mostrarRM, edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
     atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Registrar que no se entregó nada de esta solicitud?')) confirmarAtencion(id, true); },
-    importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, salirCorte, enviarCorteForm, enviarCorte,
+    importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, eliminarCorteOk, rehacerCorteForm, rehacerCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,
     editarProducto, filasPlanilla: () => filasPlanilla(), guardarProducto, subirFoto, quitarFoto, importarFotosForm, leerFotosPlanilla, cargarFotosPlanilla, descargarClasificacion, importarClasifForm, leerClasificacion, aplicarClasificacion, borrarFotosForm, borrarFotos, depurarCatalogoForm, depurarCatalogo, cambiarModo, eliminarSolicitud, eliminarUsuarioForm, eliminarUsuario, borrarTodasSolicitudes, cargarConsolidado, descargarConsolidado, descargarConsolidadoDetalle, editarUsuario, tipoContrato, guardarUsuario, resetClave, guardarConfig, instalarApp,
     guardarPlazo: id => guardarPlazo(typeof id === 'string' ? id : ''), editarPlazo, eliminarPlazo, generarReporte, detalleConsumo, descargarCSV };
