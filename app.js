@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.8.3';
+  const APP_VERSION = '1.9.0';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -123,7 +123,7 @@
   }
   const TITULOS = { catalogo: 'Solicitar insumos', carrito: 'Mi solicitud', mis: 'Mis pedidos', perfil: 'Mi perfil', bandeja: 'Solicitudes a bodega', corte: 'Corte y pedidos',
     recepcion: 'Recepción de despachos', catadmin: 'Catálogo AVIS', usuarios: 'Usuarios y permisos', config: 'Configuración', mas: 'Más opciones',
-    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal' };
+    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal', guias: 'Guías de despacho AVIS' };
 
   function render() {
     const app = $('#app');
@@ -146,7 +146,7 @@
     const nCarro = Object.keys(S.carrito).length;
     const badge = v => v === 'carrito' && nCarro ? `<span class="badge">${nCarro}</span>` : (v === 'bandeja' && S.inicio && S.inicio.pendientes ? `<span class="badge">${S.inicio.pendientes}</span>` : '');
     const enNav = nav.map(n => n[0]);
-    const vistaNav = S.vista === 'preparar' && enNav.includes('bandeja') ? 'bandeja' : S.vista;
+    const vistaNav = (S.vista === 'preparar' || S.vista === 'guias') && enNav.includes('bandeja') ? 'bandeja' : S.vista;
     const activo = v => (vistaNav === v || (v === 'mas' && !enNav.includes(vistaNav) && esGestor()) ? 'activo' : '');
     app.innerHTML = `<header class="top"><h1>${esc(TITULOS[S.vista] || '')}<span class="sub">${esc(S.usuario.nombre)}${esGestor() ? ' · ' + ROL_NOMBRE[S.usuario.rol] : ''}</span></h1>
       <button onclick="App.refrescar()" title="Actualizar">⟳</button></header>
@@ -287,11 +287,19 @@
   }
 
   const COLOR_EST = { PENDIENTE: 'e-amarillo', ENTREGADA: 'e-verde', PARCIAL: 'e-azul', RECHAZADA: 'e-rojo', ANULADA: 'e-gris' };
+  const esExtraItem = i => i.estado === 'REEMPLAZO' || i.estado === 'EXTRA';
+  function lineaItemSol(i) {
+    if (i.estado === 'REEMPLAZO') return `<div class="item-sol cambio"><span>🔄 ${esc(i.nombre)}<br><span class="pequeno">${esc(i.nota)}</span></span><span>entregado <b>${txtCant(i.entregada, i)}</b></span></div>`;
+    if (i.estado === 'EXTRA') return `<div class="item-sol extra"><span>➕ ${esc(i.nombre)}<br><span class="pequeno muted">${esc(i.nota)}</span></span><span>entregado <b>${txtCant(i.entregada, i)}</b></span></div>`;
+    const ic = { 'NO ENTREGADO': '❌ ', PARCIAL: '🟡 ', REEMPLAZADO: '🔄 ' }[i.estado] || '';
+    return `<div class="item-sol${i.estado === 'NO ENTREGADO' || i.estado === 'PARCIAL' ? ' falta' : ''}"><span>${ic}${esc(i.nombre)}${i.nota ? `<br><span class="pequeno muted">${esc(i.nota)}</span>` : ''}</span><span><b>${txtCant(i.solicitada, i)}</b>${i.entregada !== null ? ' → entregado ' + txtCant(i.entregada, i) : ''}</span></div>`;
+  }
   function tarjetaSolicitud(s, admin) {
     return `<div class="tarjeta"><div class="fila entre"><b>${esc(s.id)}</b><span class="estado ${COLOR_EST[s.estado] || 'e-gris'}">${esc(s.estado)}</span></div>
       <div class="muted">${fecha(s.fecha, true)}${admin ? ' · <b>' + esc(s.nombre) + '</b>' : ''}${s.box ? ' · ' + esc(s.box) : ''}${s.turno ? ' · ' + esc(s.turno) : ''}${s.programa ? ' · ' + esc(s.programa) : ''}${s.prioridad === 'URGENTE' ? ' · <span class="estado e-rojo">URGENTE</span>' : ''}${s.en_plazo === 'SI' ? ' · <span class="estado e-verde">En plazo</span>' : (s.en_plazo === 'NO' ? ' · <span class="estado e-amarillo">Fuera de plazo</span>' : '')}</div>
       ${s.comentario ? `<p class="muted">“${esc(s.comentario)}”</p>` : ''}
-      ${s.items.map(i => `<div class="item-sol"><span>${esc(i.nombre)}</span><span><b>${txtCant(i.solicitada, i)}</b>${i.entregada !== null ? ' → entregado ' + txtCant(i.entregada, i) : ''}</span></div>`).join('')}
+      ${s.items.map(lineaItemSol).join('')}
+      ${s.guia_avis ? `<p class="muted pequeno">📄 Guía AVIS N° ${esc(s.guia_avis)}${s.con_cambios ? ' · <span class="estado e-naranja">con cambio de producto</span>' : ''}</p>` : ''}
       ${s.fecha_atencion ? `<p class="muted pequeno">Atendida por ${esc(s.atendido_por)} el ${fecha(s.fecha_atencion, true)}${s.obs_bodega ? ': ' + esc(s.obs_bodega) : ''}</p>` : ''}
       ${admin ? botonesBandeja(s) : (s.estado === 'PENDIENTE' ? `<button class="btn peligro chico" onclick="App.anular('${s.id}')">Anular solicitud</button>` : '')}</div>`;
   }
@@ -327,7 +335,7 @@
   async function vBandeja() {
     const f = S.filtro.bandeja || 'PENDIENTE';
     if (!S.inicio) cargarInicio().then(() => { if (S.vista === 'bandeja') pintarKpis(); });
-    V(`<div id="kpis"></div><p><button class="btn bloque" onclick="App.ir('preparar')">🖨 Preparar entregas de la semana</button></p><div class="chips" style="margin-bottom:10px">${[['PENDIENTE', 'Por atender'], ['ENTREGADA', 'Entregadas'], ['PARCIAL', 'Parciales'], ['RECHAZADA', 'Rechazadas'], ['TODAS', 'Todas']].map(x =>
+    V(`<div id="kpis"></div><div class="fila" style="margin:0 0 12px"><button class="btn col" onclick="App.ir('preparar')">🖨 Preparar entregas de la semana</button><button class="btn sec col" onclick="App.ir('guias')">📄 Cargar guías de despacho AVIS</button></div><div class="chips" style="margin-bottom:10px">${[['PENDIENTE', 'Por atender'], ['ENTREGADA', 'Entregadas'], ['PARCIAL', 'Parciales'], ['RECHAZADA', 'Rechazadas'], ['TODAS', 'Todas']].map(x =>
       `<button class="chip ${f === x[0] ? 'activo' : ''}" onclick="App.filtrar('bandeja','${x[0]}')">${x[1]}</button>`).join('')}</div><div id="lb"><div class="vacio"><div class="spinner"></div></div></div>`);
     pintarKpis();
     await intentar(async () => {
@@ -346,15 +354,15 @@
     const s = (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
     modal(`<h2>Atender ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)}${s.box ? ' · ' + esc(s.box) : ''}</p>
       <p class="muted pequeno">Indique la cantidad realmente entregada de cada producto (0 si no hay).</p>
-      ${s.items.map((i, k) => `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.factor > 1 ? ' · ingrese lo entregado en UD (unidades AVIS)' : ''}</small></div>
-        <input class="num" style="width:90px;text-align:right" type="number" min="0" step="1" id="ent${k}" value="${i.solicitada}"></div>`).join('')}
+      ${s.items.map((i, k) => esExtraItem(i) ? lineaItemSol(i) : `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.factor > 1 ? ' · ingrese lo entregado en UD (unidades AVIS)' : ''}</small></div>
+        <input class="num" style="width:90px;text-align:right" type="number" min="0" step="1" id="ent${k}" value="${i.entregada !== null && s.estado !== 'PENDIENTE' ? i.entregada : i.solicitada}"></div>`).join('')}
       <label>Observación para quien solicitó (opcional)</label><input type="text" id="aobs" maxlength="500" placeholder="Ej: no queda stock de vinilo M">
       <div class="fila"><button class="btn ok col" onclick="App.confirmarAtencion('${s.id}')">Registrar entrega</button><button class="btn peligro col" onclick="App.rechazar('${s.id}')">Rechazar todo</button></div>
       <p><button class="btn sec bloque" onclick="App.cerrarModal()">Cancelar</button></p>`);
   }
   async function confirmarAtencion(id, rechazo) {
     const s = (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
-    const items = s.items.map((i, k) => ({ producto_id: i.producto_id, entregada: rechazo ? 0 : ($('#ent' + k).value || 0) }));
+    const items = s.items.map((i, k) => esExtraItem(i) ? null : ({ producto_id: i.producto_id, entregada: rechazo ? 0 : ($('#ent' + k).value || 0) })).filter(Boolean);
     await intentar(async () => {
       const r = await api('atenderSolicitud', { id, items, obs: $('#aobs').value });
       cerrarModal(); toast('Solicitud ' + id + ': ' + r.estado); S.inicio = null; cargarInicio(); S.vista === 'preparar' ? vPreparar() : vBandeja();
@@ -411,7 +419,7 @@
       const partes = { B: [box], T: [tur], P: [pro] }[modo] || [box, tur, pro], k = partes.join(' · ');
       const x = g[k] = g[k] || { titulo: k, box, tur, pro, sols: [], prods: {} };
       x.sols.push(s);
-      s.items.forEach(i => {
+      s.items.filter(i => !esExtraItem(i)).forEach(i => {
         const p = x.prods[i.producto_id] = x.prods[i.producto_id] || { nombre: i.nombre, factor: i.factor, unidad_pack: i.unidad_pack, solicitada: 0, entregada: 0, hayEnt: false, n: 0 };
         p.solicitada += i.solicitada; p.n++; if (i.entregada !== null) { p.entregada += i.entregada; p.hayEnt = true; }
       });
@@ -554,6 +562,287 @@
     XLSX.writeFile(wb, 'Preparacion_bodega_' + P.desde + '_al_' + P.hasta + '.xlsx');
   }
 
+  /* ================= Guías de despacho AVIS (rebaja de solicitudes) ================= */
+  async function cargarPdfJs() {
+    if (window.pdfjsLib) return;
+    let base = 'lib/';
+    try { await cargarScript('lib/pdf.min.js'); }
+    catch (e) {
+      base = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+      try { await cargarScript(base + 'pdf.min.js'); } catch (e2) { throw new Error('No se pudo cargar el lector de PDF. Verifique que la carpeta lib esté subida a GitHub y recargue la app.'); }
+    }
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.js';
+  }
+  async function leerGuiaPdf(file) {
+    const doc = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, pags = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const pg = await doc.getPage(n), vp = pg.getViewport({ scale: 1 }), tc = await pg.getTextContent();
+      pags.push({ items: tc.items.map(i => ({ s: i.str, x: i.transform[4], y: vp.height - i.transform[5], w: i.width })) });
+    }
+    const g = parsearGuiaAvis(pags); g.archivo = file.name;
+    if (!g.salida || !g.items.length) throw new Error('no parece una guía "Despacho Unidades Internas" de AVIS');
+    return g;
+  }
+  async function vGuias() {
+    const tab = S.filtro.guiasTab || 'CARGAR';
+    const tabs = [['CARGAR', '📄 Cargar guías'], ['CARGADAS', '🗂 Guías cargadas'], ['FALTANTES', '🚫 No despachado']];
+    V(`<div class="chips" style="margin-bottom:10px">${tabs.map(t => `<button class="chip ${tab === t[0] ? 'activo' : ''}" onclick="App.filtrar('guiasTab','${t[0]}')">${t[1]}</button>`).join('')}</div><div id="gv"></div>`);
+    if (tab === 'CARGADAS') return pintarGuiasCargadas();
+    if (tab === 'FALTANTES') return pintarFaltantesTab();
+    cargarPdfJs().catch(() => {});
+    $('#gv').innerHTML = `<div class="tarjeta"><h2>Rebajar solicitudes con la guía de AVIS</h2>
+      <p class="muted">Suba las guías <b>Despacho Unidades Internas</b> que AVIS genera al despachar a los sillones (PDF). Puede elegir varias a la vez. La app reconoce el box, los productos y las cantidades, propone a qué solicitudes corresponde cada guía y muestra qué se entregó completo, qué faltó y qué producto se cambió (por ejemplo, otro material o talla de guante).</p>
+      <label>Guías de despacho (PDF)</label><input type="file" id="gFiles" accept="application/pdf,.pdf" multiple onchange="App.leerGuias(this.files)">
+      <p class="muted pequeno">Nada se modifica hasta que presione <b>Confirmar y rebajar</b> en cada guía. Para que la app proponga mejor la solicitud, conviene escribir en la observación de AVIS el box, el turno y el programa (ej.: “Box 12 vespertino morbilidad”).</p></div>
+      <div id="gLista">${S.guias && S.guias.length ? '' : ''}</div>`;
+    if (S.guias && S.guias.length) pintarGuias();
+  }
+  async function leerGuias(files) {
+    files = Array.from(files || []); if (!files.length) return;
+    $('#gLista').innerHTML = '<div class="vacio"><div class="spinner"></div><p>Leyendo ' + files.length + ' guía(s)…</p></div>';
+    await intentar(async () => {
+      await cargarPdfJs();
+      const leidas = [], errores = [];
+      for (const f of files) { try { leidas.push(await leerGuiaPdf(f)); } catch (e) { errores.push({ archivo: f.name, error: 'No se pudo leer: ' + e.message }); } }
+      S.guias = []; S.guiasErr = errores;
+      if (leidas.length) {
+        const rev = await api('revisarGuias', { guias: leidas });
+        S.guias = rev.map((r, k) => Object.assign(r, { original: leidas[k], estadoCarga: r.error ? 'ERROR' : (r.duplicada ? 'DUPLICADA' : 'REVISAR') }));
+      }
+      pintarGuias();
+    });
+    const inp = $('#gFiles'); if (inp) inp.value = '';
+  }
+  const ICONO_EST = { ENTREGADO: ['✅', 'Completo'], PARCIAL: ['🟡', 'Parcial'], 'NO ENTREGADO': ['❌', 'No despachado'], REEMPLAZADO: ['🔄', 'Con cambio'] };
+  function htmlSimulacion(sim, aplicada) {
+    if (!sim.solicitudes.length) return `<p class="aviso">No hay solicitudes elegidas: la guía se registrará sin rebajar ninguna solicitud.</p>` +
+      (sim.sin_solicitud.length ? `<p class="muted pequeno">Productos de la guía: ${sim.sin_solicitud.map(x => esc(x.nombre) + ' (' + num(x.cantidad) + ')').join(', ')}</p>` : '');
+    return sim.solicitudes.map(s => {
+      if (!s.recibe) return `<div class="sim"><b>${esc(s.id)}</b> <span class="muted">· no recibe productos de esta guía; no se modifica.</span></div>`;
+      return `<div class="sim"><div class="fila entre"><span><b>${esc(s.id)}</b> <span class="muted pequeno">${fecha(s.fecha)} · ${esc(s.nombre)} · ${esc([s.turno, s.programa].filter(Boolean).join(' · '))}</span></span>
+        <span><span class="estado ${COLOR_EST[s.estado_actual] || 'e-gris'}">${esc(s.estado_actual)}</span> → <span class="estado ${COLOR_EST[s.estado_nuevo] || 'e-gris'}">${esc(s.estado_nuevo)}</span></span></div>
+        <div class="tabla-wrap"><table class="tsim"><thead><tr><th></th><th>Producto</th><th class="num">Pedido</th><th class="num">Despachado</th><th class="num">Falta</th></tr></thead><tbody>
+        ${s.items.map(i => { const ic = ICONO_EST[i.estado] || ['', i.estado];
+          return `<tr class="${i.faltante ? 'falta' : ''}"><td title="${ic[1]}">${ic[0]}</td><td>${esc(i.nombre)}${i.sobre ? ` <span class="estado e-azul">+${num(i.sobre)} sobre lo pedido</span>` : ''}${i.antes !== null && i.antes !== undefined && i.antes !== i.entregada ? ` <span class="muted pequeno">(antes ${num(i.antes)})</span>` : ''}</td>
+            <td class="num">${num(i.solicitada)}</td><td class="num">${num(i.entregada)}</td><td class="num">${i.faltante ? '<b>' + num(i.faltante) + '</b>' : ''}</td></tr>` +
+            i.reemplazos.map(r => `<tr class="cambio"><td>🔄</td><td colspan="2"><b>${esc(r.cambio)}</b>: se despachó ${esc(r.nombre)}</td><td class="num">${num(r.cantidad)}</td><td></td></tr>`).join(''); }).join('')}
+        ${s.extras.map(e => `<tr class="extra"><td>➕</td><td colspan="2">${esc(e.nombre)} <span class="muted pequeno">(no estaba en la solicitud)</span></td><td class="num">${num(e.cantidad)}</td><td></td></tr>`).join('')}
+        </tbody></table></div></div>`;
+    }).join('') + (sim.cambios.length ? `<div class="aviso cambio"><b>🔄 Cambios de producto (${sim.cambios.length})</b><br>${sim.cambios.map(c => `${esc(c.pedido)} → <b>${esc(c.despachado)}</b> (${num(c.cantidad)}): ${esc(c.cambio.charAt(0).toLowerCase() + c.cambio.slice(1))}`).join('<br>')}</div>` : '')
+      + (sim.faltantes.length ? `<div class="aviso falta"><b>❌ No despachado, posiblemente sin stock (${sim.faltantes.length})</b><br>${sim.faltantes.map(f => `${esc(f.nombre)}: faltó ${num(f.cantidad)} (${esc(f.solicitud_id)})`).join('<br>')}<br><span class="pequeno">${aplicada ? 'Quedó' : 'Quedará'} en “No despachado” para considerarlo en el pedido mensual.</span></div>` : '')
+      + (sim.no_reconocidos.length ? `<div class="aviso"><b>Productos que no están en el catálogo de la app</b><br>${sim.no_reconocidos.map(x => esc(x.codigo + ' ' + x.descripcion) + ' (' + num(x.cantidad) + ')').join('<br>')}<br><span class="pequeno">No se descuentan de ninguna solicitud.</span></div>` : '');
+  }
+  function pintarGuias() {
+    const el = $('#gLista'); if (!el) return;
+    const L = S.guias || [], errs = S.guiasErr || [];
+    const pend = L.filter(g => g.estadoCarga === 'REVISAR').length;
+    el.innerHTML = errs.map(e => `<div class="tarjeta"><b>${esc(e.archivo)}</b><p class="aviso falta">${esc(e.error)}</p></div>`).join('') +
+      (pend > 1 ? `<p><button class="btn ok bloque" onclick="App.aplicarTodasGuias()">✓ Confirmar y rebajar las ${pend} guías revisadas</button></p>` : '') +
+      L.map((r, k) => {
+        if (r.estadoCarga === 'ERROR') return `<div class="tarjeta"><b>${esc(r.archivo)}</b><p class="aviso falta">${esc(r.error)}</p></div>`;
+        const g = r.guia, apl = r.estadoCarga === 'APLICADA';
+        const chip = { REVISAR: ['e-amarillo', 'Por confirmar'], DUPLICADA: ['e-gris', 'Ya cargada'], APLICADA: ['e-verde', 'Cargada ✓'] }[r.estadoCarga];
+        const cand = r.candidatas.length ? r.candidatas.map(c => `<label class="check-sol"><input type="checkbox" ${r.seleccion.includes(c.id) ? 'checked' : ''} ${r.estadoCarga !== 'REVISAR' ? 'disabled' : ''} onchange="App.elegirSolGuia(${k},'${c.id}',this.checked)">
+            <span><b>${esc(c.id)}</b> · ${fecha(c.fecha)} · ${esc(c.nombre)}<br><span class="muted pequeno">${esc([c.turno, c.programa].filter(Boolean).join(' · '))} · <span class="estado ${COLOR_EST[c.estado] || 'e-gris'}">${esc(c.estado)}</span>${c.guia_avis ? ' · guía ' + esc(c.guia_avis) : ''} · coincide ${c.coincide} de ${c.n_items} producto(s)${c.familia ? ' + ' + c.familia + ' similar(es)' : ''}${c.sugerida ? ' · <b>sugerida</b>' : ''}</span></span></label>`).join('')
+          : `<p class="muted">No hay solicitudes de ${esc(g.box || 'ese box')} de los últimos 14 días pendientes de despacho.</p>`;
+        return `<div class="tarjeta guia" id="guia${k}"><div class="fila entre"><h2 style="margin:0">Guía N° ${esc(g.salida)}</h2><span class="estado ${chip[0]}">${chip[1]}</span></div>
+          <div class="muted">${esc(g.fecha)} ${esc(g.hora)} · ${esc(g.sillon)} → <b>${esc(g.box || 'box no reconocido')}</b>${g.observacion ? ' · “' + esc(g.observacion) + '”' : ''} · ${g.lineas.length} producto(s)</div>
+          ${r.duplicada ? `<p class="aviso">Esta guía ya se cargó el ${fecha(r.duplicada.fecha_carga, true)} por ${esc(r.duplicada.cargado_por)}. No se vuelve a descontar.</p>` : ''}
+          ${apl ? `<p class="aviso ok">Guía cargada. Solicitudes rebajadas: ${r.resultado.solicitudes.filter(s => s.recibe).map(s => esc(s.id) + ' (' + esc(s.estado_nuevo) + ')').join(', ') || 'ninguna'}${r.resultado.aprendidos ? ' · ' + r.resultado.aprendidos + ' código(s) AVIS aprendidos' : ''}.</p>` : ''}
+          ${r.estadoCarga !== 'DUPLICADA' ? `${apl ? '' : '<h3>¿A qué solicitudes corresponde?</h3>' + cand}<h3>${apl ? 'Resultado' : 'Así quedará'}</h3><div id="sim${k}">${htmlSimulacion(apl ? r.resultado : r.simulacion, apl)}</div>` : ''}
+          ${r.estadoCarga === 'REVISAR' ? `<p><button class="btn ok bloque" onclick="App.aplicarGuia(${k})">✓ Confirmar y rebajar</button></p>` : ''}</div>`;
+      }).join('');
+  }
+  async function elegirSolGuia(k, id, v) {
+    const r = S.guias[k]; r.seleccion = v ? r.seleccion.concat([id]) : r.seleccion.filter(x => x !== id);
+    await intentar(async () => {
+      const sel = {}; sel[r.guia.salida] = r.seleccion;
+      const n = (await api('revisarGuias', { guias: [r.original], selecciones: sel }, { silencioso: true }))[0];
+      Object.assign(r, { simulacion: n.simulacion, seleccion: n.seleccion, candidatas: n.candidatas });
+      pintarGuias();
+    });
+  }
+  async function refrescarGuiasPendientes() {
+    const pend = S.guias.filter(g => g.estadoCarga === 'REVISAR');
+    if (!pend.length) return;
+    const sel = {}; pend.forEach(g => sel[g.guia.salida] = g.seleccion);
+    const rev = await api('revisarGuias', { guias: pend.map(g => g.original), selecciones: sel }, { silencioso: true });
+    pend.forEach((g, i) => { const n = rev[i]; if (n.error) return; Object.assign(g, { simulacion: n.simulacion, seleccion: n.seleccion, candidatas: n.candidatas, duplicada: n.duplicada });
+      if (n.duplicada) g.estadoCarga = 'DUPLICADA'; });
+  }
+  async function aplicarGuiaN(k) {
+    const r = S.guias[k];
+    r.resultado = await api('aplicarGuia', { guia: r.original, ids: r.seleccion });
+    r.estadoCarga = 'APLICADA';
+  }
+  async function aplicarGuia(k) {
+    const r = S.guias[k];
+    if (!r.seleccion.length && !confirm('No eligió ninguna solicitud. ¿Registrar la guía sin rebajar solicitudes?')) return;
+    await intentar(async () => { await aplicarGuiaN(k); await refrescarGuiasPendientes(); toast('Guía ' + r.guia.salida + ' cargada.'); S.inicio = null; cargarInicio(); pintarGuias(); });
+  }
+  async function aplicarTodasGuias() {
+    const ks = S.guias.map((g, k) => g.estadoCarga === 'REVISAR' ? k : -1).filter(k => k >= 0);
+    if (!confirm('¿Confirmar las ' + ks.length + ' guías con las solicitudes marcadas en cada una?')) return;
+    let n = 0;
+    await intentar(async () => {
+      for (const k of ks) {
+        if (S.guias[k].estadoCarga !== 'REVISAR') continue;
+        await aplicarGuiaN(k); n++; await refrescarGuiasPendientes();
+      }
+    });
+    toast(n + ' guía(s) cargadas.'); S.inicio = null; cargarInicio(); pintarGuias();
+  }
+  async function pintarGuiasCargadas() {
+    $('#gv').innerHTML = '<div class="vacio"><div class="spinner"></div></div>';
+    await intentar(async () => {
+      const L = S.guiasCargadas = await api('guiasCargadas', {}, { silencioso: true });
+      if (S.vista !== 'guias') return;
+      $('#gv').innerHTML = L.length ? L.map(x => `<div class="tarjeta"><div class="fila entre"><b>Guía N° ${esc(x.salida)}</b><span class="estado ${x.estado === 'ANULADA' ? 'e-gris' : 'e-verde'}">${x.estado === 'ANULADA' ? 'Anulada' : 'Cargada'}</span></div>
+        <div class="muted">${fecha(x.fecha_guia)} · ${esc(x.box)}${x.observacion ? ' · “' + esc(x.observacion) + '”' : ''}<br>Cargada ${fecha(x.fecha_carga, true)} por ${esc(x.cargado_por)} · solicitudes: ${esc(x.solicitudes || 'ninguna')}
+          ${x.n_faltantes ? ` · <span class="estado e-rojo">${x.n_faltantes} no despachado(s)</span>` : ''}${x.n_cambios ? ` · <span class="estado e-naranja">${x.n_cambios} cambio(s)</span>` : ''}</div>
+        <details><summary class="pequeno">Ver productos (${x.items.length})</summary>${x.items.map(i => `<div class="item-sol"><span>${esc(i.codigo)} ${esc(i.nombre)}<br><span class="muted pequeno">${esc(i.resultado)}</span></span><b>${num(i.cantidad)}</b></div>`).join('')}</details>
+        ${x.anulable ? `<p><button class="btn sec chico" onclick="App.anularGuia('${x.id}','${x.salida}')">↩ Deshacer esta carga</button></p>` : ''}</div>`).join('')
+        : '<div class="vacio">Aún no se han cargado guías de despacho.</div>';
+    });
+  }
+  async function anularGuia(id, salida) {
+    if (!confirm('¿Deshacer la carga de la guía ' + salida + '? Las solicitudes vuelven a como estaban antes de cargarla. Después puede cargarla de nuevo.')) return;
+    await intentar(async () => { const r = await api('anularGuia', { id }); toast('Carga deshecha: ' + r.solicitudes + ' solicitud(es) restauradas.'); S.inicio = null; cargarInicio(); pintarGuiasCargadas(); });
+  }
+  function pintarFaltantesTab() {
+    const h = new Date(), d1 = S.filtro.fDesde || isoD(new Date(h.getFullYear(), h.getMonth(), 1)), d2 = S.filtro.fHasta || isoD(h);
+    $('#gv').innerHTML = `<div class="tarjeta"><h2>Lo pedido que no se despachó</h2><p class="muted">Suma, por producto, lo que las TONS pidieron y no se entregó (según las guías AVIS y las entregas registradas), y los cambios de producto. Sirve para considerarlo en el pedido mensual a Droguería y Bodega Central.</p>
+      <div class="fila"><div class="col"><label>Desde</label><input type="date" id="fDesde" value="${d1}"></div><div class="col"><label>Hasta</label><input type="date" id="fHasta" value="${d2}"></div></div>
+      <p><button class="btn" onclick="App.verFaltantes()">Ver</button></p></div><div id="fRes"></div>`;
+    verFaltantes();
+  }
+  function htmlFaltantes(F) {
+    return `<p class="muted">${fecha(F.desde)} al ${fecha(F.hasta)} · ${F.solicitudes} solicitud(es) atendidas.</p>` +
+      (F.faltantes.length ? `<div class="tabla-wrap"><table><thead><tr><th>Producto</th><th class="num">No despachado</th><th>Equivale a</th><th>Planilla</th><th>Box</th><th>Solicitudes</th></tr></thead><tbody>
+        ${F.faltantes.map(f => `<tr><td>${esc(f.nombre)}</td><td class="num"><b>${num(f.cantidad)}</b></td><td>${f.unidad_pack ? num(f.equivale) + ' ' + esc(f.unidad_pack) : ''}</td><td class="pequeno">${f.planilla === 'FARMACIA' ? 'Droguería' : (f.planilla === 'BODEGA' ? 'Bodega Central' : '')}${f.producto_planilla ? ': ' + esc(f.producto_planilla) : ''}</td><td>${esc(f.boxes.join(', '))}</td><td class="pequeno">${esc(f.solicitudes.join(', '))}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="aviso ok">No hay productos pendientes de despacho en el período. 👍</p>') +
+      (F.cambios.length ? `<h3>🔄 Cambios de producto</h3><div class="tabla-wrap"><table><thead><tr><th>Se pidió</th><th>Se despachó</th><th>Cambio</th><th class="num">Cantidad</th><th class="num">Veces</th></tr></thead><tbody>
+        ${F.cambios.map(c => `<tr class="cambio"><td>${esc(c.pedido)}</td><td><b>${esc(c.despachado)}</b></td><td>${esc(c.cambio)}</td><td class="num">${num(c.cantidad)}</td><td class="num">${c.veces}</td></tr>`).join('')}</tbody></table></div>` : '') +
+      (F.faltantes.length || F.cambios.length ? `<p><button class="btn sec chico" onclick="App.excelFaltantes()">⬇ Descargar Excel</button></p>` : '');
+  }
+  async function verFaltantes(desde, hasta) {
+    const enModal = !!desde;
+    if (!enModal) { desde = $('#fDesde').value; hasta = $('#fHasta').value; S.filtro.fDesde = desde; S.filtro.fHasta = hasta; $('#fRes').innerHTML = '<div class="vacio"><div class="spinner"></div></div>'; }
+    await intentar(async () => {
+      const F = S.faltantes = await api('faltantes', { desde, hasta }, { silencioso: !enModal });
+      if (enModal) modal(`<h2>No despachado en el período</h2>${htmlFaltantes(F)}<p><button class="btn sec bloque" onclick="App.cerrarModal()">Cerrar</button></p>`);
+      else if ($('#fRes')) $('#fRes').innerHTML = htmlFaltantes(F);
+    });
+  }
+  async function excelFaltantes() {
+    const F = S.faltantes; if (!F) return;
+    await intentar(async () => {
+      await cargarXLSX();
+      const wb = XLSX.utils.book_new();
+      const a = [['Producto AVIS', 'No despachado (UD)', 'Equivale a', 'Unidad', 'Planilla', 'Producto en planilla', 'Box', 'Solicitudes']].concat(F.faltantes.map(f =>
+        [f.nombre, f.cantidad, f.unidad_pack ? f.equivale : '', f.unidad_pack, f.planilla === 'FARMACIA' ? 'Droguería' : (f.planilla === 'BODEGA' ? 'Bodega Central' : ''), f.producto_planilla, f.boxes.join(', '), f.solicitudes.join(', ')]));
+      const ws = XLSX.utils.aoa_to_sheet(a); ws['!cols'] = [{ wch: 48 }, { wch: 14 }, { wch: 10 }, { wch: 8 }, { wch: 14 }, { wch: 40 }, { wch: 16 }, { wch: 30 }];
+      XLSX.utils.book_append_sheet(wb, ws, 'No despachado');
+      if (F.cambios.length) {
+        const b = [['Se pidió', 'Se despachó', 'Cambio', 'Cantidad', 'Veces', 'Solicitudes']].concat(F.cambios.map(c => [c.pedido, c.despachado, c.cambio, c.cantidad, c.veces, c.solicitudes.join(', ')]));
+        const wb2 = XLSX.utils.aoa_to_sheet(b); wb2['!cols'] = [{ wch: 44 }, { wch: 44 }, { wch: 32 }, { wch: 10 }, { wch: 8 }, { wch: 30 }];
+        XLSX.utils.book_append_sheet(wb, wb2, 'Cambios de producto');
+      }
+      XLSX.writeFile(wb, 'No_despachado_' + F.desde + '_al_' + F.hasta + '.xlsx');
+    });
+  }
+
+  // <parser-guia>
+  /** Lee el texto posicionado de una guía AVIS "Despacho Unidades Internas" (pdf.js) y devuelve encabezado y líneas.
+   *  paginas: [{ items: [{ s, x, y, w }] }] con y medido desde arriba. */
+  function parsearGuiaAvis(paginas) {
+    var RX_NUM = /^\d{1,3}(\.\d{3})*,\d+$|^\d+,\d+$/, RX_FECHA = /^\d{2}\/\d{2}\/\d{4}$/;
+    function lim(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+    function num(s) { return Number(String(s).replace(/\./g, '').replace(',', '.')) || 0; }
+    var g = { salida: '', fecha: '', hora: '', sillon: '', observacion: '', items: [], paginas: paginas.length };
+    var col = null;
+    paginas.forEach(function (pg, np) {
+      var its = pg.items.filter(function (i) { return lim(i.s); }).map(function (i) { return { s: lim(i.s), x: i.x, y: i.y, w: i.w || 0 }; });
+      function busca(re) { return its.filter(function (i) { return re.test(i.s); }); }
+      var titulo = busca(/Despacho Unidades Internas\//)[0];
+      var hDesc = busca(/^Descripci/)[0];
+      if (np === 0) {
+        var ySup = titulo ? titulo.y : (hDesc ? hDesc.y - 20 : 9999);
+        var cab = its.filter(function (i) { return i.y < ySup - 2; });
+        var hs = cab.filter(function (i) { return /^Salida$/i.test(i.s); })[0];
+        if (hs) {
+          var bajo = cab.filter(function (i) { return /^\d{5,}$/.test(i.s) && Math.abs(i.x - hs.x) < 30 && i.y > hs.y && i.y - hs.y < 25; })
+            .sort(function (a, b) { return a.y - b.y; })[0];
+          if (bajo) g.salida = bajo.s;
+        }
+        var fh = cab.filter(function (i) { return /^\d{2}\/\d{2}\/\d{4}\s+\d{1,2}:\d{2}/.test(i.s); })[0];
+        if (fh) { g.fecha = fh.s.slice(0, 10); g.hora = fh.s.slice(10).trim(); }
+        var m = titulo && titulo.s.match(/>\s*(.+?)\s*\/\s*Gu[ií]a/i);
+        if (m) g.sillon = m[1];
+        if (!g.sillon) { var sl = cab.filter(function (i) { return /^SILL[OÓ]N\b/i.test(i.s); })[0]; if (sl) g.sillon = sl.s; }
+        var hg = cab.filter(function (i) { return /^Gu[ií]a de Despacho$/i.test(i.s); })[0];
+        if (!g.fecha) { var f2 = cab.filter(function (i) { return RX_FECHA.test(i.s); })[0]; if (f2) g.fecha = f2.s; }
+        if (hg) {
+          var xMax = hs ? hs.x - 20 : 9999;
+          g.observacion = cab.filter(function (i) { return i.y > hg.y + 2 && i.x < xMax && !RX_FECHA.test(i.s); })
+            .sort(function (a, b) { return a.y - b.y || a.x - b.x; }).map(function (i) { return i.s; }).join(' ');
+        }
+      }
+      if (hDesc) {
+        var hdr = function (re) { return its.filter(function (i) { return re.test(i.s) && Math.abs(i.y - hDesc.y) < 14; }).sort(function (a, b) { return a.x - b.x; }); };
+        var hPres = hdr(/^Presentaci/)[0], hUni = hdr(/^Unidad$/)[0], hValor = hdr(/^(Valor|Unitario)$/)[0], hLote = hdr(/^Lote$/)[0], hUbi = hdr(/^Ubicaci/)[0];
+        var hProv = hdr(/Proveedor$/)[0];
+        col = {
+          desc: hProv ? hProv.x + hProv.w - 3 : hDesc.x - 14,
+          pres: hPres ? hPres.x - 2 : hDesc.x + 50,
+          uni: hUni ? hUni.x - 2 : (hPres ? hPres.x + 48 : hDesc.x + 100),
+          valor: hValor ? hValor.x - 4 : 300,
+          lote: hLote ? hLote.x - 16 : 420,
+          ubi: hUbi ? hUbi.x - 2 : 465,
+          top: Math.max.apply(null, its.filter(function (i) { return Math.abs(i.y - hDesc.y) < 14; }).map(function (i) { return i.y; })) + 3
+        };
+      }
+      if (!col) return;
+      var top = hDesc ? col.top : 0;
+      var tot = its.filter(function (i) { return /^Total\s*:?$/.test(i.s) && i.y > top; }).sort(function (a, b) { return a.y - b.y; })[0];
+      var fin = tot ? tot.y - 2 : 1e9;
+      var zona = its.filter(function (i) { return i.y > top && i.y < fin; });
+      var codigos = zona.filter(function (i) { return /^\d{3,8}$/.test(i.s) && i.x + i.w < col.desc - 2; }).sort(function (a, b) { return a.y - b.y; });
+      if (!codigos.length) return;
+      function lineas(x0, x1) {
+        var sel = zona.filter(function (i) { return i.x >= x0 && i.x < x1; }).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+        var out = [];
+        sel.forEach(function (i) { var u = out[out.length - 1]; if (u && Math.abs(u.y - i.y) < 2.5) u.s += ' ' + i.s; else out.push({ s: i.s, y: i.y }); });
+        return out;
+      }
+      // reparte las líneas de una columna entre los códigos: cada bloque queda centrado en la línea de su código
+      function grupos(lin) {
+        var out = [], k0 = 0;
+        codigos.forEach(function (c, j) {
+          var resto = codigos.length - j - 1, mejor = null;
+          for (var k = 1; k <= lin.length - k0 - resto; k++) {
+            var cen = (lin[k0].y + lin[k0 + k - 1].y) / 2, dd = Math.abs(cen - c.y);
+            if (mejor === null || dd < mejor[0] - 0.01) mejor = [dd, k];
+          }
+          var n = j === codigos.length - 1 ? lin.length - k0 : (mejor ? mejor[1] : 0);
+          out.push(lin.slice(k0, k0 + n)); k0 += n;
+        });
+        return out;
+      }
+      var D = grupos(lineas(col.desc, col.pres)), P = grupos(lineas(col.pres, col.uni));
+      codigos.forEach(function (c, j) {
+        var fila = zona.filter(function (i) { return Math.abs(i.y - c.y) < 3; });
+        var cant = fila.filter(function (i) { return i.x >= col.uni && i.x < col.valor && RX_NUM.test(i.s); }).sort(function (a, b) { return a.x - b.x; })[0];
+        var lote = fila.filter(function (i) { return i.x >= col.lote && i.x < col.ubi; }).map(function (i) { return i.s; }).join('');
+        var vence = fila.filter(function (i) { return i.x >= col.ubi && RX_FECHA.test(i.s); })[0];
+        g.items.push({ codigo: c.s, descripcion: lim(D[j].map(function (l) { return l.s; }).join(' ')), presentacion: lim(P[j].map(function (l) { return l.s; }).join(' ')),
+          cantidad: cant ? num(cant.s) : 0, lote: lote, vence: vence ? vence.s : '' });
+      });
+    });
+    return g;
+  }
+  // </parser-guia>
+
   /* ================= ADMIN: corte ================= */
   async function vCorte() {
     if (S.corte) return pintarCorte();
@@ -670,7 +959,8 @@
         ${edit ? `<button class="btn chico" ${nCambios ? '' : 'disabled'} onclick="App.guardarCorte()">Guardar cambios${nCambios ? ' (' + nCambios + ')' : ''}</button>
           <button class="btn ok chico" onclick="App.conformarCorte()">✓ Conforme: generar planillas</button>
           <button class="btn peligro chico" onclick="App.eliminarCorte()">Eliminar borrador</button>`
-        : `<button class="btn ok chico" onclick="App.enviarCorteForm()">✉ Enviar por correo</button>${c.estado !== 'ENVIADO_TODO' ? '<button class="btn sec chico" onclick="App.reabrirCorte()">Reabrir para editar</button>' : ''}`}</div>
+        : `<button class="btn ok chico" onclick="App.enviarCorteForm()">✉ Enviar por correo</button>${c.estado !== 'ENVIADO_TODO' ? '<button class="btn sec chico" onclick="App.reabrirCorte()">Reabrir para editar</button>' : ''}`}
+        <button class="btn sec chico" onclick="App.verFaltantes('${String(c.desde).slice(0, 10)}','${String(c.hasta).slice(0, 10)}')">🚫 No despachado en el período</button></div>
       ${!edit ? `<p>Farmacia/Droguería: ${archivos('FARMACIA')} ${env('FARMACIA')}<br>Bodega Central: ${archivos('BODEGA')} ${env('BODEGA')}</p>` : ''}</div>
       <div class="chips" style="margin-bottom:8px">
         <button class="chip ${tab === 'FARMACIA' ? 'activo' : ''}" onclick="App.filtrar('corteTab','FARMACIA')">Farmacia / Droguería (${tot('FARMACIA')} con pedido)</button>
@@ -1186,6 +1476,7 @@
       puede('PEDIR') ? c('mis', '📋 Mis pedidos', 'Estado de mis solicitudes.') : '',
       puede('PLAZOS') ? c('plazos', '⏰ Plazos de pedido', 'Fechas y horas límite para que las TONS soliciten.') : '',
       puede('REPORTES') ? c('reportes', '📈 Consumo y cumplimiento', 'Quién pide en plazo, qué se consume y por box.') : '',
+      puede('SOLICITUDES') ? c('guias', '📄 Guías de despacho AVIS', 'Cargar las guías de AVIS para rebajar las solicitudes, ver lo que no se despachó y los cambios de producto.') : '',
       puede('SOLICITUDES') ? c('preparar', '🖨 Preparación semanal', 'Lista de la semana por box, turno y programa para preparar en bodega, imprimir y marcar como entregado.') : '',
       (puede('REPORTES') || puede('CORTE') || puede('CONSOLIDADO')) && !navItems().some(n => n[0] === 'consolidado') ? c('consolidado', '📋 Consolidación solo de la App', 'Lo solicitado y entregado por la app (sin AVIS), en el orden de las planillas oficiales, para descargar.') : '',
       esAdmin() ? c('usuarios', '👥 Usuarios y permisos', 'Accesos, vigencia de contratos, permisos de la encargada de bodega.') : '',
@@ -1328,7 +1619,7 @@
   const CAMPOS_CFG = [['NOMBRE_UNIDAD', 'Nombre de la unidad (aparece en correos e informes)'], ['NOMBRE_DROGUERIA', 'Nombre destinatario Droguería'], ['CORREO_DROGUERIA', 'Correo encargado/a de Droguería (planilla Farmacia)'],
     ['NOMBRE_BODEGA_CENTRAL', 'Nombre destinatario Bodega Central'], ['CORREO_BODEGA_CENTRAL', 'Correo encargada de Bodega Central Dental'], ['CORREOS_COPIA', 'Correos en copia de todos los envíos (separados por coma)'],
     ['CORREOS_AVISO_SOLICITUD', 'Correos que reciben aviso de cada nueva solicitud de TONS (vacío = sin aviso)'], ['SEGURIDAD_PCT', '% de seguridad para el pedido sugerido'],
-    ['BOXES', 'Lugares de entrega (separados por coma)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos']];
+    ['BOXES', 'Lugares de entrega (separados por coma)'], ['SILLONES', 'Sillones de AVIS y su box (para leer las guías de despacho; ej.: SILLON 1=Box 11)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos']];
   async function vConfig() {
     V('<div class="vacio"><div class="spinner"></div></div>');
     await intentar(async () => {
@@ -1364,13 +1655,13 @@
   function categoria(c) { S.cat = c; vCatalogo(); }
   function filtrar(k, v) {
     S.filtro[k] = v;
-    ({ bandeja: vBandeja, corteTab: pintarCorte, soloPedido: pintarCorte, recep: pintarRecepcion, cat: () => vCatAdmin(), usu: pintarUsuarios, coTab: pintarConsolidado, coSolo: pintarConsolidado, coBase: () => {}, prepAgrupar: pintarPreparacion, prepIncluir: vPreparar })[k]();
+    ({ bandeja: vBandeja, corteTab: pintarCorte, soloPedido: pintarCorte, recep: pintarRecepcion, cat: () => vCatAdmin(), usu: pintarUsuarios, coTab: pintarConsolidado, coSolo: pintarConsolidado, coBase: () => {}, prepAgrupar: pintarPreparacion, prepIncluir: vPreparar, guiasTab: vGuias })[k]();
   }
   async function instalarApp() { if (!S.instalar) return; S.instalar.prompt(); await S.instalar.userChoice; S.instalar = null; render(); }
 
-  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar };
+  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias };
 
-  window.App = { login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
+  window.App = { leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
     atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Rechazar toda la solicitud?')) confirmarAtencion(id, true); },
     importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,
