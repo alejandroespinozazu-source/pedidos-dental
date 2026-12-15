@@ -161,3 +161,7 @@ td input.num { text-align: right; width: 86px; }
 table tr.cambio td { background: #fff3e6; }
 details summary { cursor: pointer; color: var(--azul-2); margin: 6px 0; }
 @media (max-width: 600px) { .tsim td, .tsim th { padding: 6px 5px; font-size: 12px; } .tsim td:first-child { padding-right: 0; } }
+.codigo { font-family: ui-monospace, Menlo, Consolas, monospace; background: var(--azul-claro); color: var(--azul); padding: 1px 6px; border-radius: 6px; }
+.tedit input { padding: 6px 8px; font-size: 14px; }
+.tedit td { vertical-align: top; }
+.tedit td:first-child input { min-width: 260px; width: 100%; }

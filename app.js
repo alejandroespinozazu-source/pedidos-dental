@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.9.0';
+  const APP_VERSION = '1.9.1';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -299,7 +299,8 @@
       <div class="muted">${fecha(s.fecha, true)}${admin ? ' · <b>' + esc(s.nombre) + '</b>' : ''}${s.box ? ' · ' + esc(s.box) : ''}${s.turno ? ' · ' + esc(s.turno) : ''}${s.programa ? ' · ' + esc(s.programa) : ''}${s.prioridad === 'URGENTE' ? ' · <span class="estado e-rojo">URGENTE</span>' : ''}${s.en_plazo === 'SI' ? ' · <span class="estado e-verde">En plazo</span>' : (s.en_plazo === 'NO' ? ' · <span class="estado e-amarillo">Fuera de plazo</span>' : '')}</div>
       ${s.comentario ? `<p class="muted">“${esc(s.comentario)}”</p>` : ''}
       ${s.items.map(lineaItemSol).join('')}
-      ${s.guia_avis ? `<p class="muted pequeno">📄 Guía AVIS N° ${esc(s.guia_avis)}${s.con_cambios ? ' · <span class="estado e-naranja">con cambio de producto</span>' : ''}</p>` : ''}
+      ${s.guia_avis || s.codigo_despacho ? `<p class="muted pequeno">${s.guia_avis ? '📄 Guía AVIS N° ' + esc(s.guia_avis) : ''}${s.guia_avis && s.codigo_despacho ? ' · ' : ''}${s.codigo_despacho ? 'Código de preparación <b>' + esc(s.codigo_despacho) + '</b>' : ''}${s.con_cambios ? ' · <span class="estado e-naranja">con cambio de producto</span>' : ''}</p>` : ''}
+      ${s.editado_por ? `<p class="muted pequeno">✏ Editada por ${esc(s.editado_por)} el ${fecha(s.fecha_edicion, true)}</p>` : ''}
       ${s.fecha_atencion ? `<p class="muted pequeno">Atendida por ${esc(s.atendido_por)} el ${fecha(s.fecha_atencion, true)}${s.obs_bodega ? ': ' + esc(s.obs_bodega) : ''}</p>` : ''}
       ${admin ? botonesBandeja(s) : (s.estado === 'PENDIENTE' ? `<button class="btn peligro chico" onclick="App.anular('${s.id}')">Anular solicitud</button>` : '')}</div>`;
   }
@@ -329,6 +330,7 @@
   function botonesBandeja(s) {
     let h = '<div class="fila" style="margin-top:8px">';
     if (s.estado === 'PENDIENTE') h += `<button class="btn chico" onclick="App.atender('${s.id}')">Atender / entregar</button>`;
+    if (s.estado !== 'ANULADA' && puede('SOLICITUDES')) h += `<button class="btn sec chico" onclick="App.editarSolicitudForm('${s.id}')">✏ Editar</button>`;
     if (esAdmin()) h += `<button class="btn peligro chico" style="margin-left:auto" title="Eliminar solicitud" onclick="App.eliminarSolicitud('${s.id}')">🗑</button>`;
     return h + '</div>';
   }
@@ -371,6 +373,64 @@
   async function eliminarSolicitud(id) {
     if (!confirm('¿Eliminar definitivamente la solicitud ' + id + '? Se borra también de los reportes y consolidados.')) return;
     await intentar(async () => { await api('eliminarSolicitudes', { ids: [id], confirmacion: 'BORRAR' }); toast('Solicitud eliminada.'); S.inicio = null; cargarInicio(); vBandeja(); });
+  }
+
+  /* ---- Editar una solicitud (bodega y administrador), en cualquier estado salvo anulada ---- */
+  async function asegurarCatalogo() {
+    if (!S.catalogo || !S.catalogo.length) { S.catalogo = await api('catalogo', {}, { silencioso: true }); S.catTs = Date.now(); LS.set('catalogo', S.catalogo); }
+    if (!S.inicio) await cargarInicio();
+  }
+  function buscarSolEnVistas(id) {
+    const listas = [S.bandeja, S.prep && S.prep.solicitudes, S.misSol];
+    for (const l of listas) { const s = (l || []).find(x => x.id === id); if (s) return s; }
+    return null;
+  }
+  async function editarSolicitudForm(id) {
+    const s = buscarSolEnVistas(id); if (!s) return;
+    await intentar(async () => {
+      await asegurarCatalogo();
+      S.ed = { id, items: s.items.filter(i => !esExtraItem(i)).map(i => ({ producto_id: i.producto_id, nombre: i.nombre, cantidad: i.solicitada, entregada: i.entregada, factor: i.factor, unidad_pack: i.unidad_pack })) };
+      const I = S.inicio || {}, opt = (l, v) => (l || []).map(x => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('');
+      const boxes = (I.boxes || []).includes(s.box) || !s.box ? I.boxes : [s.box].concat(I.boxes || []);
+      modal(`<h2>Editar ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)} · <span class="estado ${COLOR_EST[s.estado] || 'e-gris'}">${esc(s.estado)}</span>${s.guia_avis ? ' · guía AVIS ' + esc(s.guia_avis) : ''}</p>
+        <div class="fila"><div class="col"><label>Lugar de entrega</label><select id="edBox">${opt(boxes, s.box)}</select></div>
+          <div class="col"><label>Prioridad</label><select id="edPri"><option value="NORMAL">Normal</option><option value="URGENTE" ${s.prioridad === 'URGENTE' ? 'selected' : ''}>Urgente</option></select></div></div>
+        <div class="fila"><div class="col"><label>Turno</label><select id="edTur"><option value="">—</option>${opt(I.turnos, s.turno)}</select></div>
+          <div class="col"><label>Programa</label><select id="edPro"><option value="">—</option>${opt(I.programas, s.programa)}<option ${s.programa === 'General' ? 'selected' : ''} value="General">Otro / general</option></select></div></div>
+        <label>Comentario</label><input type="text" id="edCom" maxlength="500" value="${esc(s.comentario || '')}">
+        <h3>Productos (cantidad en unidades AVIS)</h3><div id="edItems"></div>
+        <label>Agregar producto</label><div class="fila"><input class="col" id="edNuevo" list="dlCat" placeholder="Escriba y elija el producto"><input id="edNuevoC" type="number" min="1" step="1" style="width:90px" placeholder="Cant."><button class="btn sec" onclick="App.edAgregar()">＋</button></div>
+        <datalist id="dlCat">${S.catalogo.map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist>
+        ${s.guia_avis ? '<p class="muted pequeno">Tiene guía AVIS: al guardar, lo entregado se recalcula con la guía.</p>' : (s.estado !== 'PENDIENTE' ? '<p class="muted pequeno">Lo ya registrado como entregado se conserva; un producto nuevo queda por entregar.</p>' : '')}
+        <div class="fila" style="margin-top:12px"><button class="btn ok col" onclick="App.guardarEdicionSol()">Guardar cambios</button><button class="btn sec col" onclick="App.cerrarModal()">Cancelar</button></div>`);
+      pintarEdItems();
+    });
+  }
+  function pintarEdItems() {
+    const el = $('#edItems'); if (!el) return;
+    el.innerHTML = S.ed.items.length ? S.ed.items.map((i, k) => `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}${i.entregada !== null && i.entregada !== undefined ? `<small>Entregado: ${txtCant(i.entregada, i)}</small>` : ''}</div>
+      <input class="num" style="width:84px;text-align:right" type="number" min="1" step="1" value="${i.cantidad}" onchange="App.edCant(${k}, this.value)"><button class="btn peligro chico" title="Quitar" onclick="App.edQuitar(${k})">✕</button></div>`).join('')
+      : '<p class="aviso falta">Sin productos: agregue al menos uno.</p>';
+  }
+  function edCant(k, v) { S.ed.items[k].cantidad = Math.max(0, Math.round(Number(v) || 0)); }
+  function edQuitar(k) { S.ed.items.splice(k, 1); pintarEdItems(); }
+  function edAgregar() {
+    const n = $('#edNuevo').value.trim(), c = Math.round(Number($('#edNuevoC').value) || 0);
+    const p = S.catalogo.find(x => x.nombre === n) || S.catalogo.find(x => normal(x.nombre) === normal(n));
+    if (!p) return toast('Elija el producto de la lista.', true);
+    if (!(c > 0)) return toast('Indique la cantidad.', true);
+    const ya = S.ed.items.find(i => i.producto_id === p.id);
+    if (ya) ya.cantidad += c; else S.ed.items.push({ producto_id: p.id, nombre: p.nombre, cantidad: c, entregada: null, factor: p.factor, unidad_pack: p.unidad_pack });
+    $('#edNuevo').value = ''; $('#edNuevoC').value = ''; pintarEdItems();
+  }
+  async function guardarEdicionSol() {
+    const d = { id: S.ed.id, box: $('#edBox').value, turno: $('#edTur').value, programa: $('#edPro').value, prioridad: $('#edPri').value, comentario: $('#edCom').value,
+      items: S.ed.items.filter(i => i.cantidad > 0).map(i => ({ producto_id: i.producto_id, cantidad: i.cantidad })) };
+    await intentar(async () => {
+      const r = await api('editarSolicitud', d);
+      cerrarModal(); toast('Solicitud ' + r.id + ' actualizada (' + r.estado.toLowerCase() + ').'); S.inicio = null; cargarInicio();
+      const f = VISTAS[S.vista]; if (f) f();
+    });
   }
 
   /* ================= Preparación semanal de entregas (bodega) ================= */
@@ -437,11 +497,12 @@
     el.innerHTML = `<div class="tarjeta fila" style="align-items:center;flex-wrap:wrap;gap:8px"><span class="col muted"><b id="prCuenta"></b> · ${P.solicitudes.length} solicitudes${todas ? '' : ' pendientes'}</span>
         <button class="btn sec chico" onclick="App.marcarTodos(true)">☑ Marcar todos</button><button class="btn sec chico" onclick="App.marcarTodos(false)">☐ Ninguno</button></div>` + G.map((g, k) => `<div class="tarjeta">
       <div class="fila entre" style="align-items:center"><label class="check" style="margin:0;flex:1"><input type="checkbox" class="prSel" ${ns[g.titulo] ? '' : 'checked'} onchange="App.marcarGrupo(${k}, this.checked)"> <span><h2 style="margin:0;display:inline">${esc(g.titulo)}</h2></span></label><span class="muted">${g.sols.length} solicitud${g.sols.length === 1 ? '' : 'es'}</span></div>
+      <p class="muted pequeno">${codigoGrupo(g) ? 'Código para la guía AVIS: <b class="codigo">' + esc(codigoGrupo(g)) + '</b>' : 'El código para la guía AVIS se asigna al imprimir.'}</p>
       <div class="tabla-wrap"><table><thead><tr><th>Producto</th><th class="num">${todas ? 'Solicitado' : 'A preparar'}</th>${todas ? '<th class="num">Entregado</th>' : ''}</tr></thead><tbody>
       ${g.prods.map(p => `<tr><td>${esc(p.nombre)}</td><td class="num"><b>${txtCant(p.solicitada, p)}</b></td>${todas ? `<td class="num">${p.hayEnt ? txtCant(p.entregada, p) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       <details><summary class="muted">${g.sols.length === 1 ? 'Ver la solicitud del grupo' : 'Ver las ' + g.sols.length + ' solicitudes del grupo'}</summary>
         ${g.sols.map(s => `<div class="item-sol"><span><b>${esc(s.id)}</b> · ${fecha(s.fecha, true)} · ${esc(s.nombre)}${S.filtro.prepAgrupar === 'BTP' ? '' : ' · ' + esc([s.box, s.turno, s.programa].filter(Boolean).join(' · '))}${s.prioridad === 'URGENTE' ? ' <span class="estado e-rojo">URGENTE</span>' : ''}${s.comentario ? '<br><span class="muted">“' + esc(s.comentario) + '”</span>' : ''}</span>
-          <span>${s.estado === 'PENDIENTE' ? `<button class="btn sec chico" onclick="App.atender('${s.id}')">Entrega parcial…</button>` : `<span class="estado ${COLOR_EST[s.estado] || 'e-gris'}">${esc(s.estado)}</span>`}</span></div>`).join('')}</details>
+          <span>${s.estado === 'PENDIENTE' ? `<button class="btn sec chico" onclick="App.atender('${s.id}')">Entrega parcial…</button>` : `<span class="estado ${COLOR_EST[s.estado] || 'e-gris'}">${esc(s.estado)}</span>`} <button class="btn sec chico" onclick="App.editarSolicitudForm('${s.id}')">✏</button></span></div>`).join('')}</details>
       ${g.pend.length ? `<p><button class="btn ok bloque" onclick="App.entregarGrupoForm(${k})">✓ Entregado: ${g.pend.length === 1 ? 'marcar la solicitud pendiente como entregada' : 'marcar las ' + g.pend.length + ' solicitudes pendientes como entregadas'}</button></p>` : '<p><span class="estado e-verde">Todo entregado</span></p>'}</div>`).join('');
     contarMarcados();
   }
@@ -461,20 +522,33 @@
       S.inicio = null; cargarInicio(); vPreparar();
     });
   }
+  // Código PD-xxxxx del grupo: se escribe en la observación de la guía en AVIS para emparejarla con estas solicitudes
+  function codigoGrupo(g) { const c = g.sols.length && g.sols[0].codigo_despacho; return c && g.sols.every(s => s.codigo_despacho === c) ? c : ''; }
+  const unicos = l => l.filter((v, i) => v && l.indexOf(v) === i);
+  function datosGrupo(g) {
+    const box = unicos(g.sols.map(s => s.box)), tur = unicos(g.sols.map(s => s.turno)), pro = unicos(g.sols.map(s => s.programa));
+    const v = l => l.length === 1 ? l[0] : (l.length ? 'varios' : '—');
+    return { box: v(box), turno: v(tur), programa: v(pro), obs: [g.codigo || codigoGrupo(g)].concat(box.length === 1 ? box : []).concat(tur.length === 1 ? tur : []).concat(pro.length === 1 ? pro : []).filter(Boolean).join(' ') };
+  }
+  async function asegurarCodigos(G) {
+    const r = await api('codigosPreparacion', { grupos: G.map(g => { const d = datosGrupo(g); return { ids: g.sols.map(s => s.id), box: d.box, turno: d.turno, programa: d.programa }; }) }, { silencioso: true });
+    G.forEach((g, k) => { g.codigo = r[k].codigo; g.sols.forEach(s => { s.codigo_despacho = r[k].codigo; }); });
+  }
   // PDF tamaño carta (612 × 792 pt), letra grande, una hoja por grupo marcado. Igual en celular y computador.
   async function imprimirPreparacion() {
     const G = prepMarcados(), P = S.prep;
     if (!S.prepGrupos || !S.prepGrupos.length) return toast('No hay solicitudes para imprimir en esta semana.', true);
     if (!G.length) return toast('Marque al menos un grupo para imprimir.', true);
     const listo = window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API.autoTable;
-    const ventana = listo && !matchMedia('(pointer:coarse)').matches ? null : undefined;
+    const ventana = listo && !matchMedia('(pointer:coarse)').matches ? window.open('', '_blank') : null;
     await intentar(async () => {
-      await cargarPDF();
+      await Promise.all([cargarPDF(), asegurarCodigos(G)]);
       const doc = pdfPreparacion(G, P), nombre = 'Pedidos_Dental_Semana_' + fecha(P.desde).slice(0, 5).replace('/', '-') + '_al_' + fecha(P.hasta).slice(0, 5).replace('/', '-') + '_Carta.pdf';
       // en computador se abre el PDF listo para imprimir; en celular (o si el navegador bloquea la ventana) se descarga
       let abierto = false;
-      if (ventana === null) { try { doc.autoPrint(); abierto = !!window.open(doc.output('bloburl'), '_blank'); } catch (e) { abierto = false; } }
-      if (!abierto) { doc.save(nombre); toast('PDF descargado: ' + nombre); }
+      if (ventana) { try { doc.autoPrint(); ventana.location.href = doc.output('bloburl'); abierto = true; } catch (e) { abierto = false; } }
+      if (!abierto) { if (ventana) try { ventana.close(); } catch (e) {} doc.save(nombre); toast('PDF descargado: ' + nombre); }
+      pintarPreparacion();
     });
   }
   function pdfPreparacion(G, P) {
@@ -495,20 +569,41 @@
     G.forEach((g, gi) => {
       if (gi) doc.addPage();
       cabecera();
+      const dg = datosGrupo(g), cod = g.codigo || codigoGrupo(g), anchoCod = 150;
+      // recuadro del código para la guía AVIS
+      if (cod) {
+        const x0 = W - M - anchoCod, y0 = M + 46;
+        doc.setDrawColor(...AZUL); doc.setLineWidth(1.6); doc.setFillColor(232, 240, 248); doc.roundedRect(x0, y0, anchoCod, 52, 5, 5, 'FD');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(...AZUL); doc.text('CÓDIGO PARA LA GUÍA AVIS', x0 + anchoCod / 2, y0 + 15, { align: 'center' });
+        doc.setFontSize(22); doc.setTextColor(0); doc.text(cod, x0 + anchoCod / 2, y0 + 40, { align: 'center' });
+      }
       doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.setTextColor(...TIT);
-      const tit = doc.splitTextToSize(limpio(g.titulo), W - 2 * M); doc.text(tit, M, M + 66);
+      const tit = doc.splitTextToSize(limpio(g.titulo), W - 2 * M - anchoCod - 14); doc.text(tit, M, M + 66);
       let y = M + 66 + (tit.length - 1) * 25;
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(13); doc.setTextColor(...GRIS);
-      doc.text(g.sols.length + ' solicitud' + (g.sols.length === 1 ? '' : 'es') + ' · ' + g.prods.length + ' producto' + (g.prods.length === 1 ? '' : 's') + (todas ? '' : ' · pendientes de entrega'), M, y + 20);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(12.5); doc.setTextColor(0);
+      const lin = doc.splitTextToSize(limpio((/^box\b/i.test(dg.box) ? dg.box : 'Lugar: ' + dg.box) + '   ·   Turno: ' + dg.turno + '   ·   Programa: ' + dg.programa), W - 2 * M - anchoCod - 14);
+      doc.text(lin, M, y + 22); y += 22 + (lin.length - 1) * 15;
+      doc.setFontSize(11); doc.setTextColor(...GRIS);
+      doc.text(g.sols.length + ' solicitud' + (g.sols.length === 1 ? '' : 'es') + ' · ' + g.prods.length + ' producto' + (g.prods.length === 1 ? '' : 's') + (todas ? '' : ' · pendientes de entrega'), M, y + 17);
+      y = Math.max(y + 17, M + 98);
+      if (cod) {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...AZUL);
+        const obs = doc.splitTextToSize(limpio('En AVIS, escriba en la observación de la guía de despacho: ' + dg.obs), W - 2 * M); doc.text(obs, M, y + 18); y += 18 + (obs.length - 1) * 13;
+      }
+      const LOTE_H = 17;
       doc.autoTable({
-        startY: y + 32, margin: { left: M, right: M, top: M + 50, bottom: M + 20 },
-        head: [['N°', 'Producto (AVIS)', 'Cantidad', 'Equivale a', 'Preparado', 'Entregado']],
-        body: g.prods.map((p, i) => [i + 1, limpio(p.nombre), p.solicitada + ' UD', limpio(equiv(p)), '', todas && p.hayEnt ? p.entregada + ' UD' : '']),
+        startY: y + 12, margin: { left: M, right: M, top: M + 50, bottom: M + 20 },
+        head: [['N°', 'Producto (nombre en AVIS)', 'Cantidad solicitada', 'Cantidad preparada', 'N° de lote (hasta 3)']],
+        body: g.prods.map((p, i) => [i + 1, limpio(p.nombre), p.solicitada + ' UD' + (equiv(p) ? '\n(' + limpio(equiv(p)) + ')' : ''), '', '']),
         theme: 'grid',
-        styles: { font: 'helvetica', fontSize: 11, textColor: 20, cellPadding: { top: 5, bottom: 5, left: 5, right: 5 }, lineColor: [150, 150, 150], lineWidth: 0.6, valign: 'middle', minCellHeight: 20 },
-        headStyles: { fillColor: [230, 237, 245], textColor: 20, fontStyle: 'bold', fontSize: 10 },
-        columnStyles: { 0: { cellWidth: 26, halign: 'center' }, 1: { cellWidth: 'auto' }, 2: { cellWidth: 52, halign: 'right', fontStyle: 'bold' }, 3: { cellWidth: 60, halign: 'right' }, 4: { cellWidth: 62, halign: 'center' }, 5: { cellWidth: 62, halign: 'center' } },
-        didDrawCell: d => { if (d.section === 'body' && (d.column.index === 4 || (d.column.index === 5 && !d.cell.raw))) { const s = 13; doc.setDrawColor(0); doc.setLineWidth(1); doc.rect(d.cell.x + (d.cell.width - s) / 2, d.cell.y + (d.cell.height - s) / 2, s, s); } },
+        styles: { font: 'helvetica', fontSize: 11, textColor: 20, cellPadding: { top: 5, bottom: 5, left: 5, right: 5 }, lineColor: [150, 150, 150], lineWidth: 0.6, valign: 'middle', minCellHeight: LOTE_H * 3 + 6 },
+        headStyles: { fillColor: [230, 237, 245], textColor: 20, fontStyle: 'bold', fontSize: 10, valign: 'middle', minCellHeight: 20 },
+        columnStyles: { 0: { cellWidth: 24, halign: 'center' }, 1: { cellWidth: 'auto' }, 2: { cellWidth: 76, halign: 'right', fontStyle: 'bold' }, 3: { cellWidth: 76 }, 4: { cellWidth: 150 } },
+        didDrawCell: d => {
+          if (d.section !== 'body' || d.column.index !== 4) return;
+          doc.setDrawColor(120); doc.setLineWidth(0.5); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120);
+          for (let k = 0; k < 3; k++) { const yy = d.cell.y + 4 + LOTE_H * (k + 1); doc.text(String(k + 1), d.cell.x + 5, yy - 3); doc.line(d.cell.x + 14, yy, d.cell.x + d.cell.width - 6, yy); }
+        },
         didDrawPage: d => { if (d.pageNumber > 1) cabecera(); }
       });
       y = doc.lastAutoTable.finalY + 26;
@@ -535,7 +630,7 @@
         doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(0); doc.text(t, x + ancho / 2, y + 14, { align: 'center' });
       });
       doc.setFontSize(10); doc.setTextColor(...GRIS);
-      doc.text('Después de entregar, registrar en la app: Solicitudes > Preparar entregas de la semana > “Entregado”.', M + 4, y + 40);
+      doc.text(doc.splitTextToSize(limpio('Al registrar el despacho en AVIS, escriba el código ' + (cod || '') + ' en la observación de la guía: al cargar la guía en la app, se rebaja directamente en estas solicitudes.'), W - 2 * M - 8), M + 4, y + 40);
     });
     const n = doc.getNumberOfPages();
     for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(140); doc.text('Página ' + i + ' de ' + n, W - M, H - 16, { align: 'right' }); }
@@ -545,21 +640,26 @@
     const G = prepMarcados(), P = S.prep;
     if (!S.prepGrupos || !S.prepGrupos.length) return toast('No hay solicitudes en esta semana.', true);
     if (!G.length) return toast('Marque al menos un grupo para descargar.', true);
-    await cargarXLSX();
-    const wb = XLSX.utils.book_new(), usados = {}, btp = S.filtro.prepAgrupar === 'BTP';
-    G.forEach(g => {
-      const filas = [[P.unidad + ' · Preparación de entregas'], ['Semana del ' + fecha(P.desde) + ' al ' + fecha(P.hasta)], [g.titulo], [],
-        ['N°', 'Producto (AVIS)', 'Cantidad (UD)', 'Equivale a', 'Preparado', 'Entregado']]
-        .concat(g.prods.map((p, i) => [i + 1, p.nombre, p.solicitada, equiv(p), '', p.hayEnt ? p.entregada : '']))
-        .concat([[], ['Solicitudes incluidas'], ['Solicitud', 'Fecha', 'Solicitado por'].concat(btp ? [] : ['Box · turno · programa']).concat(['Prioridad', 'Estado', 'Comentario'])])
-        .concat(g.sols.map(s => [s.id, fecha(s.fecha, true), s.nombre].concat(btp ? [] : [[s.box, s.turno, s.programa].filter(Boolean).join(' · ')]).concat([s.prioridad, s.estado, s.comentario || ''])));
-      const ws = XLSX.utils.aoa_to_sheet(filas);
-      ws['!cols'] = [{ wch: 10 }, { wch: 52 }, { wch: 14 }, { wch: 14 }, { wch: 11 }, { wch: 11 }, { wch: 40 }];
-      let n = g.titulo.replace(/[\[\]:*?\/\\]/g, '').replace(/Box /g, 'B').slice(0, 28), b = n, c = 2;
-      while (usados[n]) n = b.slice(0, 26) + ' ' + c++;
-      usados[n] = 1; XLSX.utils.book_append_sheet(wb, ws, n);
+    await intentar(async () => {
+      await Promise.all([cargarXLSX(), asegurarCodigos(G)]);
+      const wb = XLSX.utils.book_new(), usados = {}, btp = S.filtro.prepAgrupar === 'BTP';
+      G.forEach(g => {
+        const dg = datosGrupo(g);
+        const filas = [[P.unidad + ' · Preparación de entregas'], ['Semana del ' + fecha(P.desde) + ' al ' + fecha(P.hasta)], [g.titulo],
+          ['Box', dg.box, 'Turno', dg.turno, 'Programa', dg.programa], ['Código para la guía AVIS', g.codigo, 'Observación sugerida en AVIS', dg.obs], [],
+          ['N°', 'Producto (nombre en AVIS)', 'Cantidad solicitada (UD)', 'Equivale a', 'Cantidad preparada', 'Lote 1', 'Lote 2', 'Lote 3']]
+          .concat(g.prods.map((p, i) => [i + 1, p.nombre, p.solicitada, equiv(p), '', '', '', '']))
+          .concat([[], ['Solicitudes incluidas'], ['Solicitud', 'Fecha', 'Solicitado por'].concat(btp ? [] : ['Box · turno · programa']).concat(['Prioridad', 'Estado', 'Comentario'])])
+          .concat(g.sols.map(s => [s.id, fecha(s.fecha, true), s.nombre].concat(btp ? [] : [[s.box, s.turno, s.programa].filter(Boolean).join(' · ')]).concat([s.prioridad, s.estado, s.comentario || ''])));
+        const ws = XLSX.utils.aoa_to_sheet(filas);
+        ws['!cols'] = [{ wch: 22 }, { wch: 52 }, { wch: 16 }, { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+        let n = (g.codigo ? g.codigo + ' ' : '') + g.titulo.replace(/[\[\]:*?\/\\]/g, '').replace(/Box /g, 'B'), b; n = n.slice(0, 28); b = n; let c = 2;
+        while (usados[n]) n = b.slice(0, 26) + ' ' + c++;
+        usados[n] = 1; XLSX.utils.book_append_sheet(wb, ws, n);
+      });
+      XLSX.writeFile(wb, 'Preparacion_bodega_' + P.desde + '_al_' + P.hasta + '.xlsx');
+      pintarPreparacion();
     });
-    XLSX.writeFile(wb, 'Preparacion_bodega_' + P.desde + '_al_' + P.hasta + '.xlsx');
   }
 
   /* ================= Guías de despacho AVIS (rebaja de solicitudes) ================= */
@@ -643,13 +743,15 @@
         const g = r.guia, apl = r.estadoCarga === 'APLICADA';
         const chip = { REVISAR: ['e-amarillo', 'Por confirmar'], DUPLICADA: ['e-gris', 'Ya cargada'], APLICADA: ['e-verde', 'Cargada ✓'] }[r.estadoCarga];
         const cand = r.candidatas.length ? r.candidatas.map(c => `<label class="check-sol"><input type="checkbox" ${r.seleccion.includes(c.id) ? 'checked' : ''} ${r.estadoCarga !== 'REVISAR' ? 'disabled' : ''} onchange="App.elegirSolGuia(${k},'${c.id}',this.checked)">
-            <span><b>${esc(c.id)}</b> · ${fecha(c.fecha)} · ${esc(c.nombre)}<br><span class="muted pequeno">${esc([c.turno, c.programa].filter(Boolean).join(' · '))} · <span class="estado ${COLOR_EST[c.estado] || 'e-gris'}">${esc(c.estado)}</span>${c.guia_avis ? ' · guía ' + esc(c.guia_avis) : ''} · coincide ${c.coincide} de ${c.n_items} producto(s)${c.familia ? ' + ' + c.familia + ' similar(es)' : ''}${c.sugerida ? ' · <b>sugerida</b>' : ''}</span></span></label>`).join('')
+            <span><b>${esc(c.id)}</b> · ${fecha(c.fecha)} · ${esc(c.nombre)}<br><span class="muted pequeno">${esc([c.box !== g.box ? c.box : '', c.turno, c.programa].filter(Boolean).join(' · '))} · <span class="estado ${COLOR_EST[c.estado] || 'e-gris'}">${esc(c.estado)}</span>${c.guia_avis ? ' · guía ' + esc(c.guia_avis) : ''}${c.codigo ? ' · código ' + esc(c.codigo) : ''} · coincide ${c.coincide} de ${c.n_items} producto(s)${c.familia ? ' + ' + c.familia + ' similar(es)' : ''}${c.por_codigo ? ' · <span class="estado e-verde">por código</span>' : (c.sugerida ? ' · <b>sugerida</b>' : '')}${c.agregada && !c.sugerida ? ' · agregada a mano' : ''}</span></span></label>`).join('')
           : `<p class="muted">No hay solicitudes de ${esc(g.box || 'ese box')} de los últimos 14 días pendientes de despacho.</p>`;
+        const buscador = r.estadoCarga === 'REVISAR' ? `<div class="fila" style="margin-top:8px"><input class="col" id="gq${k}" placeholder="¿No está? Buscar otra solicitud: N°, TONS, box, programa o código PD" onkeydown="if(event.key==='Enter')App.buscarSolGuia(${k})"><button class="btn sec" onclick="App.buscarSolGuia(${k})">🔎 Buscar</button></div><div id="gqr${k}"></div>` : '';
         return `<div class="tarjeta guia" id="guia${k}"><div class="fila entre"><h2 style="margin:0">Guía N° ${esc(g.salida)}</h2><span class="estado ${chip[0]}">${chip[1]}</span></div>
           <div class="muted">${esc(g.fecha)} ${esc(g.hora)} · ${esc(g.sillon)} → <b>${esc(g.box || 'box no reconocido')}</b>${g.observacion ? ' · “' + esc(g.observacion) + '”' : ''} · ${g.lineas.length} producto(s)</div>
+          ${g.codigo ? `<p class="aviso ok">Código <b>${esc(g.codigo)}</b> en la guía: se proponen las solicitudes preparadas con ese código.</p>` : ''}
           ${r.duplicada ? `<p class="aviso">Esta guía ya se cargó el ${fecha(r.duplicada.fecha_carga, true)} por ${esc(r.duplicada.cargado_por)}. No se vuelve a descontar.</p>` : ''}
           ${apl ? `<p class="aviso ok">Guía cargada. Solicitudes rebajadas: ${r.resultado.solicitudes.filter(s => s.recibe).map(s => esc(s.id) + ' (' + esc(s.estado_nuevo) + ')').join(', ') || 'ninguna'}${r.resultado.aprendidos ? ' · ' + r.resultado.aprendidos + ' código(s) AVIS aprendidos' : ''}.</p>` : ''}
-          ${r.estadoCarga !== 'DUPLICADA' ? `${apl ? '' : '<h3>¿A qué solicitudes corresponde?</h3>' + cand}<h3>${apl ? 'Resultado' : 'Así quedará'}</h3><div id="sim${k}">${htmlSimulacion(apl ? r.resultado : r.simulacion, apl)}</div>` : ''}
+          ${r.estadoCarga !== 'DUPLICADA' ? `${apl ? '' : '<h3>¿A qué solicitudes corresponde?</h3>' + cand + buscador}<h3>${apl ? 'Resultado' : 'Así quedará'}</h3><div id="sim${k}">${htmlSimulacion(apl ? r.resultado : r.simulacion, apl)}</div>` : ''}
           ${r.estadoCarga === 'REVISAR' ? `<p><button class="btn ok bloque" onclick="App.aplicarGuia(${k})">✓ Confirmar y rebajar</button></p>` : ''}</div>`;
       }).join('');
   }
@@ -692,22 +794,118 @@
     });
     toast(n + ' guía(s) cargadas.'); S.inicio = null; cargarInicio(); pintarGuias();
   }
+  /* ---- Buscar cualquier solicitud para emparejarla a mano ---- */
+  function htmlBuscados(L, accion) {
+    return L.length ? L.map(x => `<div class="item-sol"><span><b>${esc(x.id)}</b> · ${fecha(x.fecha)} · ${esc(x.nombre)}<br><span class="muted pequeno">${esc([x.box, x.turno, x.programa].filter(Boolean).join(' · '))} · <span class="estado ${COLOR_EST[x.estado] || 'e-gris'}">${esc(x.estado)}</span>${x.guia_avis ? ' · guía ' + esc(x.guia_avis) : ''}${x.codigo ? ' · ' + esc(x.codigo) : ''} · ${x.n_items} producto(s)</span></span>
+      <button class="btn sec chico" onclick="${accion}'${x.id}')">＋ Agregar</button></div>`).join('') : '<p class="muted">Sin resultados.</p>';
+  }
+  async function buscarSolGuia(k) {
+    const q = $('#gq' + k).value.trim();
+    await intentar(async () => { const L = await api('buscarSolicitudes', { q }, { silencioso: true }); $('#gqr' + k).innerHTML = htmlBuscados(L, 'App.agregarSolGuia(' + k + ','); });
+  }
+  function agregarSolGuia(k, id) { const r = S.guias[k]; if (!r.seleccion.includes(id)) elegirSolGuia(k, id, true); }
+
+  /* ---- Editar una guía cargada: datos, productos y solicitudes asociadas ---- */
+  async function editarGuia(id) {
+    $('#gv').innerHTML = '<div class="vacio"><div class="spinner"></div></div>';
+    await intentar(async () => {
+      const [D] = await Promise.all([api('guiaDetalle', { id }, { silencioso: true }), asegurarCatalogo()]);
+      S.gEdit = D; S.gEdit.sel = D.ids.slice(); S.gEdit.extra = [];
+      D.guia.lineas.forEach(l => { l.texto = l.nombre || l.descripcion; });
+      pintarEditorGuia();
+    });
+  }
+  function nombresProd() {
+    const m = {}; S.catalogo.forEach(p => { m[p.nombre] = p.id; });
+    (S.gEdit ? S.gEdit.guia.lineas : []).forEach(l => { if (l.producto_id && l.nombre) m[l.nombre] = l.producto_id; });
+    return m;
+  }
+  function pintarEditorGuia() {
+    const D = S.gEdit, g = D.guia, el = $('#gv'); if (!el) return;
+    const fIso = /^(\d{2})\/(\d{2})\/(\d{4})$/.test(g.fecha) ? g.fecha.replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1') : g.fecha;
+    const cands = D.candidatas.concat(D.extra.filter(x => !D.candidatas.some(c => c.id === x.id)));
+    el.innerHTML = `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Editar guía N° ${esc(g.salida)}</h2><button class="btn sec chico" onclick="App.cerrarEditorGuia()">← Volver</button></div>
+      <p class="muted pequeno">Corrija lo que haga falta y presione <b>Guardar y recalcular</b>: las solicitudes asociadas (las de antes y las de ahora) se recalculan con todas sus guías.</p>
+      <h3>Datos de la guía</h3>
+      <div class="fila"><div class="col"><label>N° de salida</label><input id="geSal" inputmode="numeric" value="${esc(g.salida)}"></div>
+        <div class="col"><label>Fecha</label><input id="geFec" type="date" value="${esc(fIso)}"></div><div class="col"><label>Hora</label><input id="geHor" type="time" value="${esc(g.hora)}"></div></div>
+      <div class="fila"><div class="col"><label>Box</label><select id="geBox">${(D.boxes.includes(g.box) || !g.box ? D.boxes : [g.box].concat(D.boxes)).map(b => `<option ${b === g.box ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>
+        <div class="col"><label>Código de preparación (PD)</label><input id="geCod" value="${esc(g.codigo)}" placeholder="Ej.: PD-00042"></div></div>
+      <label>Observación de la guía</label><input id="geObs" value="${esc(g.observacion)}" maxlength="300">
+      <h3>Productos despachados</h3>
+      <div class="tabla-wrap"><table class="tedit"><thead><tr><th>Producto (nombre en AVIS)</th><th class="num">Cantidad (UD)</th><th>Lote</th><th>Vence</th><th></th></tr></thead><tbody>
+      ${g.lineas.map((l, i) => `<tr><td><input list="dlCatG" value="${esc(l.texto)}" onchange="App.geLinea(${i},'texto',this.value)">${l.producto_id || !l.texto ? '' : '<br><span class="pequeno muted">No está en el catálogo: no se descuenta</span>'}</td>
+        <td><input type="number" min="0" step="1" style="width:90px;text-align:right" value="${l.cantidad}" onchange="App.geLinea(${i},'cantidad',this.value)"></td>
+        <td><input style="width:110px" value="${esc(l.lote)}" onchange="App.geLinea(${i},'lote',this.value)"></td><td><input style="width:105px" value="${esc(l.vence)}" placeholder="dd/mm/aaaa" onchange="App.geLinea(${i},'vence',this.value)"></td>
+        <td><button class="btn peligro chico" onclick="App.geQuitarLinea(${i})">✕</button></td></tr>`).join('')}</tbody></table></div>
+      <datalist id="dlCatG">${S.catalogo.map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist>
+      <p><button class="btn sec chico" onclick="App.geAgregarLinea()">＋ Agregar producto</button></p>
+      <h3>Solicitudes que recibe esta guía</h3>
+      ${cands.length ? cands.map(c => `<label class="check-sol"><input type="checkbox" ${D.sel.includes(c.id) ? 'checked' : ''} onchange="App.geElegir('${c.id}',this.checked)">
+        <span><b>${esc(c.id)}</b> · ${fecha(c.fecha)} · ${esc(c.nombre)}<br><span class="muted pequeno">${esc([c.box, c.turno, c.programa].filter(Boolean).join(' · '))} · <span class="estado ${COLOR_EST[c.estado] || 'e-gris'}">${esc(c.estado)}</span>${c.guia_avis ? ' · guía ' + esc(c.guia_avis) : ''}${c.codigo ? ' · ' + esc(c.codigo) : ''}${c.por_codigo ? ' · <span class="estado e-verde">por código</span>' : ''}</span></span></label>`).join('') : '<p class="muted">No hay solicitudes candidatas.</p>'}
+      <div class="fila" style="margin-top:8px"><input class="col" id="geQ" placeholder="Buscar otra solicitud: N°, TONS, box, programa o código PD" onkeydown="if(event.key==='Enter')App.geBuscar()"><button class="btn sec" onclick="App.geBuscar()">🔎 Buscar</button></div><div id="geQr"></div>
+      <div class="fila" style="margin-top:14px"><button class="btn sec col" onclick="App.geSimular()">👁 Ver cómo queda</button><button class="btn ok col" onclick="App.geGuardar()">✓ Guardar y recalcular</button></div>
+      <div id="geSim">${D.simulacion ? '<h3>Situación actual</h3>' + htmlSimulacion(D.simulacion, true) : ''}</div></div>`;
+  }
+  function geLinea(i, campo, v) {
+    const l = S.gEdit.guia.lineas[i];
+    if (campo === 'texto') { leerCabeceraGuia(); const id = nombresProd()[v.trim()]; l.texto = v.trim(); l.producto_id = id || ''; l.nombre = id ? v.trim() : ''; l.descripcion = v.trim(); if (!id) l.codigo = ''; setTimeout(pintarEditorGuia, 0); }
+    else if (campo === 'cantidad') l.cantidad = Math.max(0, Math.round(Number(v) || 0));
+    else l[campo] = v.trim();
+  }
+  function geQuitarLinea(i) { leerCabeceraGuia(); S.gEdit.guia.lineas.splice(i, 1); pintarEditorGuia(); }
+  function geAgregarLinea() { leerCabeceraGuia(); S.gEdit.guia.lineas.push({ texto: '', producto_id: '', nombre: '', descripcion: '', codigo: '', cantidad: 1, lote: '', vence: '' }); pintarEditorGuia(); }
+  function geElegir(id, v) { const D = S.gEdit; D.sel = v ? D.sel.concat([id]) : D.sel.filter(x => x !== id); }
+  async function geBuscar() {
+    const q = $('#geQ').value.trim();
+    await intentar(async () => { const L = await api('buscarSolicitudes', { q }, { silencioso: true }); $('#geQr').innerHTML = htmlBuscados(L, 'App.geAgregarSol('); S.gEdit.buscados = L; });
+  }
+  function geAgregarSol(id) {
+    const D = S.gEdit, x = (D.buscados || []).find(b => b.id === id); leerCabeceraGuia();
+    if (x && !D.candidatas.some(c => c.id === id) && !D.extra.some(c => c.id === id)) D.extra.push(x);
+    if (!D.sel.includes(id)) D.sel.push(id);
+    pintarEditorGuia();
+  }
+  function leerCabeceraGuia() {
+    const g = S.gEdit.guia, v = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+    if (!$('#geSal')) return;
+    const f = v('geFec');
+    Object.assign(g, { salida: v('geSal'), fecha: /^\d{4}-\d{2}-\d{2}$/.test(f) ? f.slice(8, 10) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4) : f, hora: v('geHor'), box: v('geBox'), codigo: v('geCod'), observacion: v('geObs') });
+  }
+  function datosEditorGuia() {
+    leerCabeceraGuia();
+    const g = S.gEdit.guia;
+    return { id: g.id, ids: S.gEdit.sel, guia: { salida: g.salida, fecha: g.fecha, hora: g.hora, box: g.box, codigo: g.codigo, observacion: g.observacion,
+      lineas: g.lineas.filter(l => l.texto && l.cantidad > 0).map(l => ({ producto_id: l.producto_id, descripcion: l.producto_id ? l.nombre : l.texto, codigo: l.producto_id ? l.codigo : '', cantidad: l.cantidad, lote: l.lote, vence: l.vence, presentacion: l.presentacion || '' })) } };
+  }
+  async function geSimular() {
+    await intentar(async () => { const r = await api('simularGuiaEditada', datosEditorGuia()); $('#geSim').innerHTML = '<h3>Así quedará</h3>' + htmlSimulacion(r.simulacion, false); $('#geSim').scrollIntoView({ behavior: 'smooth' }); });
+  }
+  async function geGuardar() {
+    await intentar(async () => {
+      await api('editarGuia', datosEditorGuia());
+      toast('Guía guardada y solicitudes recalculadas.'); S.inicio = null; cargarInicio(); S.gEdit = null; pintarGuiasCargadas();
+    });
+  }
+  function cerrarEditorGuia() { S.gEdit = null; pintarGuiasCargadas(); }
+
   async function pintarGuiasCargadas() {
+    if (S.gEdit) return pintarEditorGuia();
     $('#gv').innerHTML = '<div class="vacio"><div class="spinner"></div></div>';
     await intentar(async () => {
       const L = S.guiasCargadas = await api('guiasCargadas', {}, { silencioso: true });
       if (S.vista !== 'guias') return;
       $('#gv').innerHTML = L.length ? L.map(x => `<div class="tarjeta"><div class="fila entre"><b>Guía N° ${esc(x.salida)}</b><span class="estado ${x.estado === 'ANULADA' ? 'e-gris' : 'e-verde'}">${x.estado === 'ANULADA' ? 'Anulada' : 'Cargada'}</span></div>
-        <div class="muted">${fecha(x.fecha_guia)} · ${esc(x.box)}${x.observacion ? ' · “' + esc(x.observacion) + '”' : ''}<br>Cargada ${fecha(x.fecha_carga, true)} por ${esc(x.cargado_por)} · solicitudes: ${esc(x.solicitudes || 'ninguna')}
+        <div class="muted">${fecha(x.fecha_guia)} ${esc(x.hora || '')} · ${esc(x.box)}${x.codigo ? ' · código ' + esc(x.codigo) : ''}${x.observacion ? ' · “' + esc(x.observacion) + '”' : ''}<br>Cargada ${fecha(x.fecha_carga, true)} por ${esc(x.cargado_por)}${x.editado_por ? ' · editada por ' + esc(x.editado_por) + ' el ' + fecha(x.fecha_edicion, true) : ''} · solicitudes: ${esc(x.solicitudes || 'ninguna')}
           ${x.n_faltantes ? ` · <span class="estado e-rojo">${x.n_faltantes} no despachado(s)</span>` : ''}${x.n_cambios ? ` · <span class="estado e-naranja">${x.n_cambios} cambio(s)</span>` : ''}</div>
         <details><summary class="pequeno">Ver productos (${x.items.length})</summary>${x.items.map(i => `<div class="item-sol"><span>${esc(i.codigo)} ${esc(i.nombre)}<br><span class="muted pequeno">${esc(i.resultado)}</span></span><b>${num(i.cantidad)}</b></div>`).join('')}</details>
-        ${x.anulable ? `<p><button class="btn sec chico" onclick="App.anularGuia('${x.id}','${x.salida}')">↩ Deshacer esta carga</button></p>` : ''}</div>`).join('')
+        ${x.estado === 'APLICADA' ? `<div class="fila" style="margin-top:8px"><button class="btn sec chico" onclick="App.editarGuia('${x.id}')">✏ Editar guía y solicitudes</button><button class="btn peligro chico" onclick="App.anularGuia('${x.id}','${x.salida}')">🗑 Quitar guía</button></div>` : ''}</div>`).join('')
         : '<div class="vacio">Aún no se han cargado guías de despacho.</div>';
     });
   }
   async function anularGuia(id, salida) {
-    if (!confirm('¿Deshacer la carga de la guía ' + salida + '? Las solicitudes vuelven a como estaban antes de cargarla. Después puede cargarla de nuevo.')) return;
-    await intentar(async () => { const r = await api('anularGuia', { id }); toast('Carga deshecha: ' + r.solicitudes + ' solicitud(es) restauradas.'); S.inicio = null; cargarInicio(); pintarGuiasCargadas(); });
+    if (!confirm('¿Quitar la guía ' + salida + '? Sus solicitudes se recalculan sin ella (con las otras guías que tengan o con lo registrado a mano). Después puede volver a cargarla.')) return;
+    await intentar(async () => { const r = await api('anularGuia', { id }); toast('Guía quitada: ' + r.solicitudes + ' solicitud(es) recalculadas.'); S.inicio = null; cargarInicio(); S.gEdit = null; pintarGuiasCargadas(); });
   }
   function pintarFaltantesTab() {
     const h = new Date(), d1 = S.filtro.fDesde || isoD(new Date(h.getFullYear(), h.getMonth(), 1)), d2 = S.filtro.fHasta || isoD(h);
@@ -769,6 +967,7 @@
       if (np === 0) {
         var ySup = titulo ? titulo.y : (hDesc ? hDesc.y - 20 : 9999);
         var cab = its.filter(function (i) { return i.y < ySup - 2; });
+        g.cabecera = cab.map(function (i) { return i.s; }).join(' ');
         var hs = cab.filter(function (i) { return /^Salida$/i.test(i.s); })[0];
         if (hs) {
           var bajo = cab.filter(function (i) { return /^\d{5,}$/.test(i.s) && Math.abs(i.x - hs.x) < 30 && i.y > hs.y && i.y - hs.y < 25; })
@@ -1655,13 +1854,13 @@
   function categoria(c) { S.cat = c; vCatalogo(); }
   function filtrar(k, v) {
     S.filtro[k] = v;
-    ({ bandeja: vBandeja, corteTab: pintarCorte, soloPedido: pintarCorte, recep: pintarRecepcion, cat: () => vCatAdmin(), usu: pintarUsuarios, coTab: pintarConsolidado, coSolo: pintarConsolidado, coBase: () => {}, prepAgrupar: pintarPreparacion, prepIncluir: vPreparar, guiasTab: vGuias })[k]();
+    ({ bandeja: vBandeja, corteTab: pintarCorte, soloPedido: pintarCorte, recep: pintarRecepcion, cat: () => vCatAdmin(), usu: pintarUsuarios, coTab: pintarConsolidado, coSolo: pintarConsolidado, coBase: () => {}, prepAgrupar: pintarPreparacion, prepIncluir: vPreparar, guiasTab: () => { S.gEdit = null; vGuias(); } })[k]();
   }
   async function instalarApp() { if (!S.instalar) return; S.instalar.prompt(); await S.instalar.userChoice; S.instalar = null; render(); }
 
   const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias };
 
-  window.App = { leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
+  window.App = { editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
     atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Rechazar toda la solicitud?')) confirmarAtencion(id, true); },
     importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,

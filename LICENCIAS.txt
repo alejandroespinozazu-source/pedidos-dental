@@ -1,0 +1,6 @@
+Librerías incluidas en la app (sin modificar):
+- jsPDF 2.5.2 (MIT) — https://github.com/parallax/jsPDF
+- jsPDF-AutoTable 3.8.2 (MIT) — https://github.com/simonbengtsson/jsPDF-AutoTable
+- SheetJS xlsx 0.18.5 (Apache-2.0) — https://sheetjs.com
+- JSZip 3.10.1 (MIT o GPLv3) — https://stuk.github.io/jszip/
+- pdf.js 3.11.174 (Apache-2.0) — https://mozilla.github.io/pdf.js/ (pdf.min.js y pdf.worker.min.js, para leer las guías de despacho AVIS)
