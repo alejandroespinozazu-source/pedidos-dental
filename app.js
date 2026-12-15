@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.9.1';
+  const APP_VERSION = '1.9.2';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -330,7 +330,9 @@
   function botonesBandeja(s) {
     let h = '<div class="fila" style="margin-top:8px">';
     if (s.estado === 'PENDIENTE') h += `<button class="btn chico" onclick="App.atender('${s.id}')">Atender / entregar</button>`;
+    else if (s.estado !== 'ANULADA') h += `<button class="btn sec chico" onclick="App.atender('${s.id}')">✍ Corregir entregado</button>`;
     if (s.estado !== 'ANULADA' && puede('SOLICITUDES')) h += `<button class="btn sec chico" onclick="App.editarSolicitudForm('${s.id}')">✏ Editar</button>`;
+    if (s.guia_avis && puede('SOLICITUDES')) h += `<button class="btn sec chico" onclick="App.abrirGuiaSalida('${esc(String(s.guia_avis).split(',')[0].trim())}')">📄 Editar guía ${esc(String(s.guia_avis).split(',')[0].trim())}</button>`;
     if (esAdmin()) h += `<button class="btn peligro chico" style="margin-left:auto" title="Eliminar solicitud" onclick="App.eliminarSolicitud('${s.id}')">🗑</button>`;
     return h + '</div>';
   }
@@ -353,17 +355,23 @@
       ${esAdmin() ? `<div class="kpi"><b>${i.por_vencer || 0}</b><span>Accesos por vencer (30 días)</span></div><div class="kpi"><b>${i.vencidos || 0}</b><span>Accesos vencidos</span></div>` : ''}</div>`;
   }
   function atender(id) {
-    const s = (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
-    modal(`<h2>Atender ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)}${s.box ? ' · ' + esc(s.box) : ''}</p>
+    const s = buscarSolEnVistas(id) || (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
+    const conGuia = !!s.guia_avis, hayAjuste = s.items.some(i => i.ajuste !== null && i.ajuste !== undefined);
+    modal(`<h2>${s.estado === 'PENDIENTE' ? 'Atender' : 'Corregir lo entregado en'} ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)}${s.box ? ' · ' + esc(s.box) : ''}</p>
+      ${conGuia ? `<p class="aviso">📄 Esta solicitud se rebajó con la guía AVIS N° <b>${esc(s.guia_avis)}</b>. Si se entregó otra cantidad, escríbala: queda como <b>corrección a mano</b> y prevalece sobre la guía (la guía no se modifica).</p>` : ''}
       <p class="muted pequeno">Indique la cantidad realmente entregada de cada producto (0 si no hay).</p>
-      ${s.items.map((i, k) => esExtraItem(i) ? lineaItemSol(i) : `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.factor > 1 ? ' · ingrese lo entregado en UD (unidades AVIS)' : ''}</small></div>
+      ${s.items.map((i, k) => esExtraItem(i) ? lineaItemSol(i) : `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.segun_guia !== null && i.segun_guia !== undefined ? ' · según guía: ' + txtCant(i.segun_guia, i) : ''}${i.ajuste !== null && i.ajuste !== undefined ? ' · <b>corregido a mano</b>' : ''}${i.factor > 1 ? ' · en UD (unidades AVIS)' : ''}</small></div>
         <input class="num" style="width:90px;text-align:right" type="number" min="0" step="1" id="ent${k}" value="${i.entregada !== null && s.estado !== 'PENDIENTE' ? i.entregada : i.solicitada}"></div>`).join('')}
       <label>Observación para quien solicitó (opcional)</label><input type="text" id="aobs" maxlength="500" placeholder="Ej: no queda stock de vinilo M">
-      <div class="fila"><button class="btn ok col" onclick="App.confirmarAtencion('${s.id}')">Registrar entrega</button><button class="btn peligro col" onclick="App.rechazar('${s.id}')">Rechazar todo</button></div>
+      ${conGuia && hayAjuste ? `<p><button class="btn sec bloque" onclick="App.quitarAjustes('${s.id}')">↩ Volver a lo que dice la guía (quitar correcciones)</button></p>` : ''}
+      <div class="fila"><button class="btn ok col" onclick="App.confirmarAtencion('${s.id}')">${s.estado === 'PENDIENTE' ? 'Registrar entrega' : 'Guardar corrección'}</button><button class="btn peligro col" onclick="App.rechazar('${s.id}')">Nada entregado</button></div>
       <p><button class="btn sec bloque" onclick="App.cerrarModal()">Cancelar</button></p>`);
   }
+  async function quitarAjustes(id) {
+    await intentar(async () => { const r = await api('atenderSolicitud', { id, quitar_ajustes: true, items: [] }); cerrarModal(); toast('Solicitud ' + id + ': vuelve a lo que dice la guía (' + r.estado + ').'); S.inicio = null; cargarInicio(); const f = VISTAS[S.vista]; if (f) f(); });
+  }
   async function confirmarAtencion(id, rechazo) {
-    const s = (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
+    const s = buscarSolEnVistas(id) || (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
     const items = s.items.map((i, k) => esExtraItem(i) ? null : ({ producto_id: i.producto_id, entregada: rechazo ? 0 : ($('#ent' + k).value || 0) })).filter(Boolean);
     await intentar(async () => {
       const r = await api('atenderSolicitud', { id, items, obs: $('#aobs').value });
@@ -389,7 +397,11 @@
     const s = buscarSolEnVistas(id); if (!s) return;
     await intentar(async () => {
       await asegurarCatalogo();
-      S.ed = { id, items: s.items.filter(i => !esExtraItem(i)).map(i => ({ producto_id: i.producto_id, nombre: i.nombre, cantidad: i.solicitada, entregada: i.entregada, factor: i.factor, unidad_pack: i.unidad_pack })) };
+      const reemp = s.items.filter(i => i.estado === 'REEMPLAZO');
+      S.ed = { id, guia: s.guia_avis || '', items: s.items.filter(i => !esExtraItem(i)).map(i => ({ producto_id: i.producto_id, nombre: i.nombre, cantidad: i.solicitada, entregada: i.entregada, factor: i.factor, unidad_pack: i.unidad_pack,
+        sin_cambio: !!i.sin_cambio, nota: i.nota || '',
+        cambios: reemp.filter(r => r.reemplaza === i.producto_id).map(r => ({ producto_id: r.producto_id, nombre: r.nombre, entregada: r.entregada, nota: r.nota })) })),
+        extras: s.items.filter(i => i.estado === 'EXTRA').map(i => ({ producto_id: i.producto_id, nombre: i.nombre, entregada: i.entregada })) };
       const I = S.inicio || {}, opt = (l, v) => (l || []).map(x => `<option ${x === v ? 'selected' : ''}>${esc(x)}</option>`).join('');
       const boxes = (I.boxes || []).includes(s.box) || !s.box ? I.boxes : [s.box].concat(I.boxes || []);
       modal(`<h2>Editar ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)} · <span class="estado ${COLOR_EST[s.estado] || 'e-gris'}">${esc(s.estado)}</span>${s.guia_avis ? ' · guía AVIS ' + esc(s.guia_avis) : ''}</p>
@@ -398,7 +410,8 @@
         <div class="fila"><div class="col"><label>Turno</label><select id="edTur"><option value="">—</option>${opt(I.turnos, s.turno)}</select></div>
           <div class="col"><label>Programa</label><select id="edPro"><option value="">—</option>${opt(I.programas, s.programa)}<option ${s.programa === 'General' ? 'selected' : ''} value="General">Otro / general</option></select></div></div>
         <label>Comentario</label><input type="text" id="edCom" maxlength="500" value="${esc(s.comentario || '')}">
-        <h3>Productos (cantidad en unidades AVIS)</h3><div id="edItems"></div>
+        ${s.guia_avis ? `<div class="aviso">📄 Rebajada con la guía AVIS N° <b>${esc(s.guia_avis)}</b>. Aquí se corrige lo <b>pedido</b>; para corregir lo <b>despachado</b> o a qué solicitud corresponde la guía, use <button class="btn sec chico" onclick="App.abrirGuiaSalida('${esc(String(s.guia_avis).split(',')[0].trim())}')">Editar la guía</button></div>` : ''}
+        <h3>Productos pedidos (cantidad en unidades AVIS)</h3><div id="edItems"></div>
         <label>Agregar producto</label><div class="fila"><input class="col" id="edNuevo" list="dlCat" placeholder="Escriba y elija el producto"><input id="edNuevoC" type="number" min="1" step="1" style="width:90px" placeholder="Cant."><button class="btn sec" onclick="App.edAgregar()">＋</button></div>
         <datalist id="dlCat">${S.catalogo.map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist>
         ${s.guia_avis ? '<p class="muted pequeno">Tiene guía AVIS: al guardar, lo entregado se recalcula con la guía.</p>' : (s.estado !== 'PENDIENTE' ? '<p class="muted pequeno">Lo ya registrado como entregado se conserva; un producto nuevo queda por entregar.</p>' : '')}
@@ -408,24 +421,48 @@
   }
   function pintarEdItems() {
     const el = $('#edItems'); if (!el) return;
-    el.innerHTML = S.ed.items.length ? S.ed.items.map((i, k) => `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}${i.entregada !== null && i.entregada !== undefined ? `<small>Entregado: ${txtCant(i.entregada, i)}</small>` : ''}</div>
-      <input class="num" style="width:84px;text-align:right" type="number" min="1" step="1" value="${i.cantidad}" onchange="App.edCant(${k}, this.value)"><button class="btn peligro chico" title="Quitar" onclick="App.edQuitar(${k})">✕</button></div>`).join('')
-      : '<p class="aviso falta">Sin productos: agregue al menos uno.</p>';
+    el.innerHTML = (S.ed.items.length ? S.ed.items.map((i, k) => `<div class="producto" style="box-shadow:none;border:1px solid var(--borde);flex-wrap:wrap"><div class="nom" style="min-width:60%">
+        <input list="dlCat" value="${esc(i.nombre)}" title="Escriba otro nombre para cambiar el producto" onchange="App.edCambiarProd(${k}, this.value)" style="padding:6px 8px;font-size:14px">
+        ${i.entregada !== null && i.entregada !== undefined ? `<small>Entregado: ${txtCant(i.entregada, i)}</small>` : ''}</div>
+      <input class="num" style="width:84px;text-align:right" type="number" min="1" step="1" value="${i.cantidad}" onchange="App.edCant(${k}, this.value)"><button class="btn peligro chico" title="Quitar" onclick="App.edQuitar(${k})">✕</button>
+      ${i.sin_cambio ? `<div class="aviso ok" style="flex-basis:100%;margin:6px 0 0">✔ Marcado <b>no hubo cambio</b>: lo que la guía registró con otro nombre se cuenta como ${esc(i.nombre)}. <button class="btn sec chico" onclick="App.edSinCambio(${k}, false)">Deshacer</button></div>` : ''}
+      ${i.sin_cambio ? '' : (i.cambios || []).map(c => `<div class="aviso cambio" style="flex-basis:100%;margin:6px 0 0">🔄 En la guía llegó en su lugar <b>${esc(c.nombre)}</b> (${txtCant(c.entregada, i)}).<div class="fila" style="margin-top:6px;flex-wrap:wrap;gap:6px">
+        <button class="btn sec chico" onclick="App.edSinCambio(${k}, true)">No hubo cambio: se entregó ${esc(i.nombre)}</button>
+        <button class="btn sec chico" onclick="App.edAceptarCambio(${k}, '${c.producto_id}')">Lo pedido era ${esc(c.nombre)}</button></div></div>`).join('')}</div>`).join('')
+      : '<p class="aviso falta">Sin productos: agregue al menos uno.</p>') +
+      (S.ed.extras && S.ed.extras.length ? `<p class="muted pequeno">Llegaron además sin estar pedidos: ${S.ed.extras.map(e => esc(e.nombre) + ' (' + e.entregada + ')').join(', ')}. Para que cuenten como pedidos, agréguelos abajo.</p>` : '');
+  }
+  function prodPorNombre(n) { n = String(n || '').trim(); return S.catalogo.find(x => x.nombre === n) || S.catalogo.find(x => normal(x.nombre) === normal(n)) || null; }
+  function edCambiarProd(k, v) {
+    const p = prodPorNombre(v), it = S.ed.items[k];
+    if (!p) { toast('Elija el producto de la lista (escriba parte del nombre y tóquelo).', true); return setTimeout(pintarEdItems, 0); }
+    if (S.ed.items.some((x, j) => j !== k && x.producto_id === p.id)) { toast('Ese producto ya está en la solicitud: corrija su cantidad.', true); return setTimeout(pintarEdItems, 0); }
+    Object.assign(it, { producto_id: p.id, nombre: p.nombre, factor: p.factor, unidad_pack: p.unidad_pack, entregada: null, cambios: [], sin_cambio: false });
+    setTimeout(pintarEdItems, 0);
+  }
+  function edSinCambio(k, v) { S.ed.items[k].sin_cambio = v; pintarEdItems(); toast(v ? 'Marcado sin cambio. Presione Guardar cambios para aplicarlo.' : 'Se vuelve a mostrar el cambio. Presione Guardar cambios.'); }
+  function edAceptarCambio(k, pid) {
+    const p = prodPorNombre((S.ed.items[k].cambios.find(c => c.producto_id === pid) || {}).nombre) || { id: pid, nombre: S.ed.items[k].cambios.find(c => c.producto_id === pid).nombre };
+    if (S.ed.items.some((x, j) => j !== k && x.producto_id === p.id)) return toast('Ese producto ya está en la solicitud: quite esta línea y corrija la cantidad del otro.', true);
+    Object.assign(S.ed.items[k], { producto_id: p.id, nombre: p.nombre, factor: p.factor || 1, unidad_pack: p.unidad_pack || '', entregada: null, cambios: [], sin_cambio: false });
+    pintarEdItems(); toast('Listo. Presione Guardar cambios para aplicarlo.');
   }
   function edCant(k, v) { S.ed.items[k].cantidad = Math.max(0, Math.round(Number(v) || 0)); }
   function edQuitar(k) { S.ed.items.splice(k, 1); pintarEdItems(); }
   function edAgregar() {
     const n = $('#edNuevo').value.trim(), c = Math.round(Number($('#edNuevoC').value) || 0);
-    const p = S.catalogo.find(x => x.nombre === n) || S.catalogo.find(x => normal(x.nombre) === normal(n));
-    if (!p) return toast('Elija el producto de la lista.', true);
-    if (!(c > 0)) return toast('Indique la cantidad.', true);
+    const p = prodPorNombre(n);
+    if (!p) { toast('Elija el producto de la lista (escriba parte del nombre y tóquelo).', true); return false; }
+    if (!(c > 0)) { toast('Indique la cantidad del producto que va a agregar.', true); return false; }
     const ya = S.ed.items.find(i => i.producto_id === p.id);
     if (ya) ya.cantidad += c; else S.ed.items.push({ producto_id: p.id, nombre: p.nombre, cantidad: c, entregada: null, factor: p.factor, unidad_pack: p.unidad_pack });
-    $('#edNuevo').value = ''; $('#edNuevoC').value = ''; pintarEdItems();
+    $('#edNuevo').value = ''; $('#edNuevoC').value = ''; pintarEdItems(); return true;
   }
   async function guardarEdicionSol() {
+    // si quedó un producto escrito en «Agregar producto» sin presionar ＋, se agrega antes de guardar
+    if ($('#edNuevo') && $('#edNuevo').value.trim() && !edAgregar()) return;
     const d = { id: S.ed.id, box: $('#edBox').value, turno: $('#edTur').value, programa: $('#edPro').value, prioridad: $('#edPri').value, comentario: $('#edCom').value,
-      items: S.ed.items.filter(i => i.cantidad > 0).map(i => ({ producto_id: i.producto_id, cantidad: i.cantidad })) };
+      items: S.ed.items.filter(i => i.cantidad > 0).map(i => ({ producto_id: i.producto_id, cantidad: i.cantidad, sin_cambio: !!i.sin_cambio })) };
     await intentar(async () => {
       const r = await api('editarSolicitud', d);
       cerrarModal(); toast('Solicitud ' + r.id + ' actualizada (' + r.estado.toLowerCase() + ').'); S.inicio = null; cargarInicio();
@@ -806,6 +843,14 @@
   function agregarSolGuia(k, id) { const r = S.guias[k]; if (!r.seleccion.includes(id)) elegirSolGuia(k, id, true); }
 
   /* ---- Editar una guía cargada: datos, productos y solicitudes asociadas ---- */
+  async function abrirGuiaSalida(salida) {
+    await intentar(async () => {
+      const L = await api('guiasCargadas', {}, { silencioso: true });
+      const g = L.find(x => x.salida === String(salida) && x.estado === 'APLICADA');
+      if (!g) return toast('No se encontró la guía ' + salida + '.', true);
+      cerrarModal(); S.filtro.guiasTab = 'CARGADAS'; S.vista = 'guias'; render(); await editarGuia(g.id);
+    });
+  }
   async function editarGuia(id) {
     $('#gv').innerHTML = '<div class="vacio"><div class="spinner"></div></div>';
     await intentar(async () => {
@@ -1860,8 +1905,8 @@
 
   const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias };
 
-  window.App = { editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
-    atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Rechazar toda la solicitud?')) confirmarAtencion(id, true); },
+  window.App = { edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
+    atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Registrar que no se entregó nada de esta solicitud?')) confirmarAtencion(id, true); },
     importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,
     editarProducto, filasPlanilla: () => filasPlanilla(), guardarProducto, subirFoto, quitarFoto, importarFotosForm, leerFotosPlanilla, cargarFotosPlanilla, descargarClasificacion, importarClasifForm, leerClasificacion, aplicarClasificacion, borrarFotosForm, borrarFotos, depurarCatalogoForm, depurarCatalogo, cambiarModo, eliminarSolicitud, eliminarUsuarioForm, eliminarUsuario, borrarTodasSolicitudes, cargarConsolidado, descargarConsolidado, descargarConsolidadoDetalle, editarUsuario, tipoContrato, guardarUsuario, resetClave, guardarConfig, instalarApp,
