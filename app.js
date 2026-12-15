@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.9.2';
+  const APP_VERSION = '1.9.4';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -123,7 +123,7 @@
   }
   const TITULOS = { catalogo: 'Solicitar insumos', carrito: 'Mi solicitud', mis: 'Mis pedidos', perfil: 'Mi perfil', bandeja: 'Solicitudes a bodega', corte: 'Corte y pedidos',
     recepcion: 'Recepción de despachos', catadmin: 'Catálogo AVIS', usuarios: 'Usuarios y permisos', config: 'Configuración', mas: 'Más opciones',
-    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal', guias: 'Guías de despacho AVIS' };
+    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal', guias: 'Guías de despacho AVIS', calendario: 'Calendario de abastecimiento' };
 
   function render() {
     const app = $('#app');
@@ -351,28 +351,50 @@
   function pintarKpis() {
     const el = $('#kpis'); if (!el || !S.inicio) return;
     const i = S.inicio;
-    el.innerHTML = `<div class="kpis"><div class="kpi"><b>${i.pendientes || 0}</b><span>Solicitudes pendientes</span></div><div class="kpi"><b>${i.urgentes || 0}</b><span>Urgentes por atender</span></div>
+    el.innerHTML = bannerCalendario() + `<div class="kpis"><div class="kpi"><b>${i.pendientes || 0}</b><span>Solicitudes pendientes</span></div><div class="kpi"><b>${i.urgentes || 0}</b><span>Urgentes por atender</span></div>
       ${esAdmin() ? `<div class="kpi"><b>${i.por_vencer || 0}</b><span>Accesos por vencer (30 días)</span></div><div class="kpi"><b>${i.vencidos || 0}</b><span>Accesos vencidos</span></div>` : ''}</div>`;
   }
-  function atender(id) {
+  async function atender(id) {
     const s = buscarSolEnVistas(id) || (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
-    const conGuia = !!s.guia_avis, hayAjuste = s.items.some(i => i.ajuste !== null && i.ajuste !== undefined);
+    try { await asegurarCatalogo(); } catch (e) { /* sin catálogo no se ofrece el reemplazo */ }
+    const manuales = s.items.filter(i => i.reemplazo_manual).map(i => i.producto_id);
+    const conGuia = !!s.guia_avis, hayAjuste = s.items.some(i => (i.ajuste !== null && i.ajuste !== undefined) || i.reemplazo_manual);
     modal(`<h2>${s.estado === 'PENDIENTE' ? 'Atender' : 'Corregir lo entregado en'} ${esc(s.id)}</h2><p class="muted">${esc(s.nombre)} · ${fecha(s.fecha, true)}${s.box ? ' · ' + esc(s.box) : ''}</p>
-      ${conGuia ? `<p class="aviso">📄 Esta solicitud se rebajó con la guía AVIS N° <b>${esc(s.guia_avis)}</b>. Si se entregó otra cantidad, escríbala: queda como <b>corrección a mano</b> y prevalece sobre la guía (la guía no se modifica).</p>` : ''}
-      <p class="muted pequeno">Indique la cantidad realmente entregada de cada producto (0 si no hay).</p>
-      ${s.items.map((i, k) => esExtraItem(i) ? lineaItemSol(i) : `<div class="producto" style="box-shadow:none;border:1px solid var(--borde)"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.segun_guia !== null && i.segun_guia !== undefined ? ' · según guía: ' + txtCant(i.segun_guia, i) : ''}${i.ajuste !== null && i.ajuste !== undefined ? ' · <b>corregido a mano</b>' : ''}${i.factor > 1 ? ' · en UD (unidades AVIS)' : ''}</small></div>
-        <input class="num" style="width:90px;text-align:right" type="number" min="0" step="1" id="ent${k}" value="${i.entregada !== null && s.estado !== 'PENDIENTE' ? i.entregada : i.solicitada}"></div>`).join('')}
+      ${conGuia ? `<p class="aviso">📄 Esta solicitud se rebajó con la guía AVIS N° <b>${esc(s.guia_avis)}</b>. Si se entregó otra cantidad u otro producto, indíquelo aquí: queda como <b>corrección a mano</b> y prevalece sobre la guía (la guía no se modifica).</p>` : ''}
+      <p class="muted pequeno">Indique la cantidad realmente entregada de cada producto (0 si no hay). Si se entregó otro producto en su lugar (por ejemplo, guante de vinilo en vez de látex), use <b>＋ Se entregó otro producto en su lugar</b>.</p>
+      ${s.items.map((i, k) => esExtraItem(i) ? (i.estado === 'REEMPLAZO' && manuales.includes(i.reemplaza) && !i.guia ? '' : lineaItemSol(i)) : `<div class="producto" style="box-shadow:none;border:1px solid var(--borde);flex-wrap:wrap"><div class="nom">${esc(i.nombre)}<small>Solicitado: ${txtCant(i.solicitada, i)}${i.segun_guia !== null && i.segun_guia !== undefined ? ' · según guía: ' + txtCant(i.segun_guia, i) : ''}${i.ajuste !== null && i.ajuste !== undefined ? ' · <b>corregido a mano</b>' : ''}${i.factor > 1 ? ' · en UD (unidades AVIS)' : ''}</small></div>
+        <input class="num" style="width:90px;text-align:right" type="number" min="0" step="1" id="ent${k}" value="${i.entregada !== null && s.estado !== 'PENDIENTE' ? i.entregada : i.solicitada}">
+        <div style="flex-basis:100%;margin-top:6px">
+          <button class="btn sec chico" id="rmb${k}" style="${i.reemplazo_manual ? 'display:none' : ''}" onclick="App.mostrarRM(${k}, true)">＋ Se entregó otro producto en su lugar</button>
+          <div id="rmf${k}" style="${i.reemplazo_manual ? '' : 'display:none'}"><div class="pequeno muted" style="margin-bottom:4px">Entregado <b>en lugar de</b> ${esc(i.nombre)} (arriba, lo que sí se entregó de lo pedido):</div>
+            <div class="fila"><input class="col" id="rp${k}" list="dlCatA" placeholder="Escriba y elija el producto" value="${i.reemplazo_manual ? esc(i.reemplazo_manual.nombre) : ''}" style="padding:6px 8px;font-size:14px">
+            <input id="rc${k}" type="number" min="1" step="1" style="width:80px;text-align:right" placeholder="Cant." value="${i.reemplazo_manual ? i.reemplazo_manual.cantidad : ''}"><button class="btn peligro chico" title="Quitar" onclick="App.mostrarRM(${k}, false)">✕</button></div></div>
+        </div></div>`).join('')}
+      <datalist id="dlCatA">${(S.catalogo || []).map(p => `<option value="${esc(p.nombre)}">`).join('')}</datalist>
       <label>Observación para quien solicitó (opcional)</label><input type="text" id="aobs" maxlength="500" placeholder="Ej: no queda stock de vinilo M">
       ${conGuia && hayAjuste ? `<p><button class="btn sec bloque" onclick="App.quitarAjustes('${s.id}')">↩ Volver a lo que dice la guía (quitar correcciones)</button></p>` : ''}
       <div class="fila"><button class="btn ok col" onclick="App.confirmarAtencion('${s.id}')">${s.estado === 'PENDIENTE' ? 'Registrar entrega' : 'Guardar corrección'}</button><button class="btn peligro col" onclick="App.rechazar('${s.id}')">Nada entregado</button></div>
       <p><button class="btn sec bloque" onclick="App.cerrarModal()">Cancelar</button></p>`);
   }
+  function mostrarRM(k, v) { $('#rmf' + k).style.display = v ? '' : 'none'; $('#rmb' + k).style.display = v ? 'none' : ''; if (!v) { $('#rp' + k).value = ''; $('#rc' + k).value = ''; } else $('#rp' + k).focus(); }
   async function quitarAjustes(id) {
     await intentar(async () => { const r = await api('atenderSolicitud', { id, quitar_ajustes: true, items: [] }); cerrarModal(); toast('Solicitud ' + id + ': vuelve a lo que dice la guía (' + r.estado + ').'); S.inicio = null; cargarInicio(); const f = VISTAS[S.vista]; if (f) f(); });
   }
   async function confirmarAtencion(id, rechazo) {
     const s = buscarSolEnVistas(id) || (S.vista === 'preparar' && S.prep ? S.prep.solicitudes : S.bandeja).find(x => x.id === id);
-    const items = s.items.map((i, k) => esExtraItem(i) ? null : ({ producto_id: i.producto_id, entregada: rechazo ? 0 : ($('#ent' + k).value || 0) })).filter(Boolean);
+    const items = [];
+    for (let k = 0; k < s.items.length; k++) {
+      const i = s.items[k]; if (esExtraItem(i)) continue;
+      let reemplazo = null;
+      const f = $('#rmf' + k), n = $('#rp' + k) ? $('#rp' + k).value.trim() : '';
+      if (!rechazo && f && f.style.display !== 'none' && n) {
+        const p = prodPorNombre(n), c = Math.round(Number($('#rc' + k).value) || 0);
+        if (!p) return toast('Elija de la lista el producto entregado en lugar de ' + i.nombre + '.', true);
+        if (!(c > 0)) return toast('Indique la cantidad entregada de ' + p.nombre + '.', true);
+        reemplazo = { producto_id: p.id, cantidad: c };
+      }
+      items.push({ producto_id: i.producto_id, entregada: rechazo ? 0 : ($('#ent' + k).value || 0), reemplazo });
+    }
     await intentar(async () => {
       const r = await api('atenderSolicitud', { id, items, obs: $('#aobs').value });
       cerrarModal(); toast('Solicitud ' + id + ': ' + r.estado); S.inicio = null; cargarInicio(); S.vista === 'preparar' ? vPreparar() : vBandeja();
@@ -1087,15 +1109,156 @@
   }
   // </parser-guia>
 
+  /* ================= Calendario de abastecimiento (pedido central y repaso) ================= */
+  const TIPO_CAL = { CENTRAL: ['Pedido central', 'e-azul'], REPASO: ['Repaso', 'e-verde'] };
+  const DIAS_L = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  const diaLargo = ymd => { const m = String(ymd).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? DIAS_L[new Date(+m[1], +m[2] - 1, +m[3]).getDay()] + ' ' + m[3] + '/' + m[2] : ymd; };
+  const cuandoTxt = n => n === 0 ? 'hoy' : (n === 1 ? 'mañana' : 'en ' + n + ' días');
+  /** Aviso en la app de la próxima fecha del calendario (desde 7 días antes). */
+  function bannerCalendario() {
+    const c = S.inicio && S.inicio.calendario && S.inicio.calendario[0];
+    if (!c || c.dias_faltan > 7) return '';
+    const col = c.tipo === 'REPASO' ? 'var(--verde)' : 'var(--azul)';
+    return `<div class="tarjeta" style="border-left:5px solid ${col};border-radius:0 12px 12px 0;padding:10px 14px">📅 <b style="color:${col}">${esc(c.nombre)} ${cuandoTxt(c.dias_faltan)}</b> · ${esc(diaLargo(c.fecha))}
+      <br><span class="muted pequeno">${c.tipo === 'REPASO' ? 'Solo esenciales de Droguería y solo lo que falte' : 'Pedido completo de las dos planillas'}${c.dias_cubrir ? ' · cubre ' + c.dias_cubrir + ' días, hasta el pedido central del ' + fecha(c.proximo_central) : ''}${c.nota ? ' · ' + esc(c.nota) : ''}</span>
+      ${puede('CORTE') && S.vista !== 'corte' ? `<br><button class="btn chico" style="margin-top:6px" onclick="App.ir('corte')">Preparar el corte</button>` : ''}</div>`;
+  }
+  async function vCalendario() {
+    V('<div class="vacio"><div class="spinner"></div></div>');
+    await intentar(async () => {
+      const [C, F] = await Promise.all([api('calendario', {}, { silencioso: true }), api('filasRepaso', {}, { silencioso: true })]);
+      S.cal = { fechas: C.fechas.map(f => ({ fecha: f.fecha, tipo: f.tipo, nota: f.nota || '' })), info: C, filas: F, esen: new Set(C.esenciales), plR: C.planillas_repaso, avisos: C.aviso_dias, sucio: false };
+      pintarCalendario();
+    });
+  }
+  function infoCal(lista) {
+    // días a cubrir hasta el siguiente central, calculados con las fechas en edición
+    const ord = lista.slice().sort((a, b) => a.fecha < b.fecha ? -1 : 1);
+    return ord.map(x => { const sig = ord.find(y => y.tipo === 'CENTRAL' && y.fecha > x.fecha); return Object.assign({}, x, { sig: sig ? sig.fecha : '', dias: sig ? Math.round((new Date(sig.fecha) - new Date(x.fecha)) / 864e5) : null }); });
+  }
+  function pintarCalendario() {
+    const K = S.cal, hoy = isoD(new Date()), L = infoCal(K.fechas);
+    const filasF = L.map(x => { const k = K.fechas.indexOf(K.fechas.find(y => y.fecha === x.fecha && y.tipo === x.tipo));
+      return `<tr class="${x.fecha < hoy ? 'muted' : ''}"><td><input type="date" value="${x.fecha}" onchange="App.calCampo(${k},'fecha',this.value)" style="padding:6px"></td>
+        <td><select onchange="App.calCampo(${k},'tipo',this.value)" style="padding:6px"><option value="CENTRAL" ${x.tipo === 'CENTRAL' ? 'selected' : ''}>Pedido central</option><option value="REPASO" ${x.tipo === 'REPASO' ? 'selected' : ''}>Repaso</option></select></td>
+        <td class="pequeno">${esc(diaLargo(x.fecha).split(' ')[0])}</td><td class="num">${x.dias === null ? '—' : x.dias}</td>
+        <td><input value="${esc(x.nota)}" placeholder="Nota" onchange="App.calCampo(${k},'nota',this.value)" style="padding:6px;min-width:120px"></td>
+        <td><button class="btn peligro chico" onclick="App.calQuitar(${k})">✕</button></td></tr>`; }).join('');
+    const filasRep = K.filas.filas.filter(f => K.plR.includes(f.planilla));
+    const q = normal(S.filtro.calQ || '');
+    const dia = K.filas.informe ? K.filas.informe.dias : null;
+    $('#vista').innerHTML = `${bannerCalendario()}
+      <div class="tarjeta"><h2>📅 Calendario de abastecimiento</h2>
+        <p class="muted">Fechas del CESFAM en el calendario de la CMVM. El <b>pedido central</b> cubre hasta el siguiente pedido central; el <b>repaso</b> pide solo los esenciales que falten para llegar a él. La columna «Cubre» muestra esos días.</p>
+        <label>Importar el calendario del cuatrimestre (Excel de la CMVM)</label><input type="file" id="calFile" accept=".xlsx,.xls" multiple onchange="App.importarCalendario(this.files)">
+        <p class="muted pequeno">La app busca «CIENFUEGOS» en cada mes y distingue el pedido central del repaso por el color de la celda (si no puede, la primera fecha del mes es el central). Revise y presione Guardar.</p>
+        <div class="tabla-wrap"><table class="tedit"><thead><tr><th>Fecha</th><th>Tipo</th><th>Día</th><th class="num">Cubre (días)</th><th>Nota</th><th></th></tr></thead><tbody>${filasF || '<tr><td colspan="6" class="muted">Sin fechas. Importe el calendario o agréguelas.</td></tr>'}</tbody></table></div>
+        <div class="fila" style="margin-top:8px"><button class="btn sec chico" onclick="App.calAgregar()">＋ Agregar fecha</button><button class="btn ok chico" ${K.sucio ? '' : 'disabled'} onclick="App.guardarCalendario()">Guardar calendario${K.sucio ? ' *' : ''}</button></div></div>
+      <div class="tarjeta"><h2>Repaso: productos esenciales</h2>
+        <p class="muted">En el repaso solo se piden estos productos, y solo lo que falte para llegar al próximo pedido central (si el saldo alcanza, quedan en 0). ${K.filas.informe ? `Consumo según el último informe AVIS (${esc(K.filas.informe.desde)} al ${esc(K.filas.informe.hasta)}, ${dia} días).` : 'Importe un informe AVIS en Corte para ver el consumo.'}</p>
+        <div class="fila"><label class="check"><input type="checkbox" id="plRF" ${K.plR.includes('FARMACIA') ? 'checked' : ''} onchange="App.calPlanillas()"> Repaso en Farmacia / Droguería</label><label class="check"><input type="checkbox" id="plRB" ${K.plR.includes('BODEGA') ? 'checked' : ''} onchange="App.calPlanillas()"> Repaso en Bodega Central</label></div>
+        <div class="fila"><input class="col" type="search" placeholder="Buscar producto de la planilla…" value="${esc(S.filtro.calQ || '')}" oninput="App.calBuscar(this.value)">
+          <button class="btn sec chico" onclick="App.calProponer()">Proponer según consumo</button><button class="btn sec chico" onclick="App.calNinguno()">Ninguno</button></div>
+        <p class="pequeno"><b id="nEsen">${K.esen.size}</b> esenciales marcados.</p>
+        <div class="tabla-wrap" style="max-height:420px;overflow:auto"><table><thead><tr><th></th><th>Producto (planilla)</th><th>Unidad</th><th class="num">Consumo del período</th><th class="num">Por semana</th></tr></thead><tbody>
+        ${filasRep.filter(f => !q || normal(f.producto).includes(q)).map(f => `<tr><td><input type="checkbox" ${K.esen.has(f.clave) ? 'checked' : ''} onchange="App.calEsencial('${f.clave}',this.checked)" style="width:20px;height:20px"></td>
+          <td>${esc(f.producto)}${K.plR.length > 1 ? ' <span class="muted pequeno">(' + (f.planilla === 'FARMACIA' ? 'Droguería' : 'Bodega') + ')</span>' : ''}</td><td>${esc(f.unidad || '')}</td><td class="num">${f.consumo ? num(f.consumo) : ''}</td><td class="num">${f.consumo && dia ? num(Math.round(f.consumo / dia * 7 * 10) / 10) : ''}</td></tr>`).join('')}</tbody></table></div>
+        <h3>Avisos</h3><p class="muted pequeno">Correo a quienes hacen el corte y aviso en la app. Días antes de cada fecha en que se envía el correo (0 = el mismo día), separados por coma.</p>
+        <input id="calAv" value="${esc(K.avisos)}" placeholder="3,1,0" style="max-width:160px">
+        <p><button class="btn ok" onclick="App.guardarEsenciales()">Guardar esenciales y avisos</button></p></div>`;
+  }
+  function calCampo(k, f, v) { S.cal.fechas[k][f] = v; S.cal.sucio = true; pintarCalendario(); }
+  function calQuitar(k) { S.cal.fechas.splice(k, 1); S.cal.sucio = true; pintarCalendario(); }
+  function calAgregar() { S.cal.fechas.push({ fecha: isoD(new Date()), tipo: 'CENTRAL', nota: '' }); S.cal.sucio = true; pintarCalendario(); }
+  function calBuscar(v) { S.filtro.calQ = v; clearTimeout(S.tCalQ); S.tCalQ = setTimeout(() => { const p = document.activeElement && document.activeElement.selectionStart; pintarCalendario(); const i = document.querySelector('#vista input[type=search]'); if (i) { i.focus(); try { i.setSelectionRange(p, p); } catch (e) {} } }, 250); }
+  function calEsencial(k, v) { v ? S.cal.esen.add(k) : S.cal.esen.delete(k); $('#nEsen').textContent = S.cal.esen.size; }
+  function calProponer() {
+    const fs = S.cal.filas.filas.filter(f => S.cal.plR.includes(f.planilla) && f.consumo > 0);
+    if (!fs.length) return toast('No hay consumo en el último informe AVIS: importe uno en Corte.', true);
+    fs.forEach(f => S.cal.esen.add(f.clave)); toast(fs.length + ' productos con consumo marcados. Desmarque los que no sean esenciales.'); pintarCalendario();
+  }
+  function calNinguno() { S.cal.esen.clear(); pintarCalendario(); }
+  function calPlanillas() { S.cal.plR = [$('#plRF').checked ? 'FARMACIA' : '', $('#plRB').checked ? 'BODEGA' : ''].filter(Boolean); pintarCalendario(); }
+  async function guardarCalendario() {
+    const L = S.cal.fechas.filter(x => x.fecha);
+    const rep = L.map(x => x.fecha).filter((x, i, a) => a.indexOf(x) !== i);
+    if (rep.length) return toast('Hay fechas repetidas: ' + rep.map(fecha).join(', '), true);
+    await intentar(async () => { const C = await api('guardarCalendario', { fechas: L, reemplazar_todo: true }); S.cal.sucio = false; S.cal.info = C; S.inicio = null; cargarInicio(); toast('Calendario guardado (' + C.fechas.length + ' fechas).'); pintarCalendario(); });
+  }
+  async function guardarEsenciales() {
+    if (!S.cal.plR.length) return toast('Elija al menos una planilla para el repaso.', true);
+    await intentar(async () => { await api('guardarEsenciales', { filas: [...S.cal.esen], planillas_repaso: S.cal.plR, aviso_dias: $('#calAv').value }); toast('Esenciales y avisos guardados.'); });
+  }
+  /** Lee el Excel del calendario de la CMVM: una hoja por mes, días en filas y centros en las celdas de arriba. */
+  async function importarCalendario(files) {
+    files = Array.from(files || []); if (!files.length) return;
+    await intentar(async () => {
+      await cargarXLSX();
+      const meses = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
+      const nuevas = [], avisos = [];
+      for (const file of files) {
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellStyles: true, cellDates: true });
+        const anioArch = (file.name.match(/20\d\d/) || [])[0];
+        const encontradas = [];
+        for (const sh of wb.SheetNames) {
+          const ws = wb.Sheets[sh], rng = XLSX.utils.decode_range(ws['!ref'] || 'A1:A1');
+          let mes = meses.indexOf(normal(sh).toUpperCase().trim()), anio = anioArch ? +anioArch : new Date().getFullYear();
+          for (let r = 0; r <= Math.min(4, rng.e.r); r++) for (let c = 0; c <= rng.e.c; c++) {
+            const cel = ws[XLSX.utils.encode_cell({ r, c })]; if (!cel) continue;
+            if (cel.v instanceof Date) { mes = cel.v.getMonth(); anio = cel.v.getFullYear(); }
+            else if (typeof cel.v === 'string' && mes < 0) { const m = meses.indexOf(normal(cel.v).toUpperCase().trim()); if (m >= 0) mes = m; }
+          }
+          if (mes < 0) { avisos.push('Hoja «' + sh + '»: no se reconoció el mes.'); continue; }
+          const diaDe = v => { if (typeof v === 'number' && v >= 1 && v <= 31) return v; const m = String(v || '').match(/(?:^|\s)(\d{1,2})\s*$/); return m && +m[1] <= 31 ? +m[1] : null; };
+          for (let r = 0; r <= rng.e.r; r++) for (let c = 0; c <= rng.e.c; c++) {
+            const cel = ws[XLSX.utils.encode_cell({ r, c })];
+            if (!cel || typeof cel.v !== 'string' || !/CIENFUEGOS/i.test(cel.v)) continue;
+            let d = null;
+            for (let rr = r + 1; rr <= Math.min(r + 8, rng.e.r) && d === null; rr++) { const x = ws[XLSX.utils.encode_cell({ r: rr, c })]; if (x) d = diaDe(x.v); }
+            if (d === null) { avisos.push(sh + ': no se encontró el día de la celda ' + XLSX.utils.encode_cell({ r, c })); continue; }
+            const s = cel.s && cel.s.fgColor ? (cel.s.fgColor.rgb || ('t' + cel.s.fgColor.theme)) : '';
+            encontradas.push({ fecha: anio + '-' + String(mes + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0'), color: s, mes: anio * 12 + mes });
+          }
+        }
+        // color del pedido central = el que más se repite en la primera fecha de cada mes
+        const porMes = {}; encontradas.forEach(e => (porMes[e.mes] = porMes[e.mes] || []).push(e));
+        const votos = {}; Object.values(porMes).forEach(l => { l.sort((a, b) => a.fecha < b.fecha ? -1 : 1); votos[l[0].color] = (votos[l[0].color] || 0) + 1; });
+        const colorCentral = Object.keys(votos).sort((a, b) => votos[b] - votos[a])[0];
+        const colores = new Set(encontradas.map(e => e.color)), usarColor = colores.size === 2 && colorCentral;
+        Object.values(porMes).forEach(l => l.forEach((e, i) => nuevas.push({ fecha: e.fecha, tipo: usarColor ? (e.color === colorCentral ? 'CENTRAL' : 'REPASO') : (i === 0 ? 'CENTRAL' : 'REPASO'), nota: '' })));
+      }
+      if (!nuevas.length) return toast('No se encontró «CIENFUEGOS» en el archivo.', true);
+      const mesesN = new Set(nuevas.map(x => x.fecha.slice(0, 7)));
+      S.cal.fechas = S.cal.fechas.filter(x => !mesesN.has(x.fecha.slice(0, 7))).concat(nuevas);
+      S.cal.sucio = true; pintarCalendario();
+      modal(`<h2>Calendario leído</h2><p>${nuevas.length} fechas en ${mesesN.size} meses: ${nuevas.filter(x => x.tipo === 'CENTRAL').length} pedidos centrales y ${nuevas.filter(x => x.tipo === 'REPASO').length} repasos.</p>
+        ${avisos.length ? '<p class="aviso">' + avisos.map(esc).join('<br>') + '</p>' : ''}<p class="muted">Revise la tabla y presione <b>Guardar calendario</b>.</p><p><button class="btn bloque" onclick="App.cerrarModal()">Revisar</button></p>`);
+    });
+    const i = $('#calFile'); if (i) i.value = '';
+  }
+  /** En el paso 2 del corte: tipo y días a cubrir según la próxima fecha del calendario. */
+  function ctTipoCambio() {
+    const C = S.ctCal; if (!C) return;
+    const f = $('#ctFecha').value, tipo = $('#ctTipo').value;
+    const sig = C.fechas.filter(x => x.tipo === 'CENTRAL' && x.fecha > f)[0];
+    const dias = sig ? Math.round((new Date(sig.fecha) - new Date(f)) / 864e5) : (tipo === 'REPASO' ? 15 : 30);
+    $('#ctDias').value = dias;
+    $('#ctExpl').innerHTML = (tipo === 'REPASO'
+      ? `<b>Repaso</b>: solo ${C.planillas_repaso.map(p => p === 'FARMACIA' ? 'Farmacia / Droguería' : 'Bodega Central').join(' y ')}, solo los ${C.esenciales.length} productos esenciales y solo lo que falte`
+      : '<b>Pedido central</b>: las dos planillas completas') + (sig ? `, para cubrir <b>${dias} días</b> hasta el pedido central del ${fecha(sig.fecha)}.` : ` (no hay un pedido central siguiente en el calendario: se usan ${dias} días; ajústelo si corresponde).`)
+      + (tipo === 'REPASO' && !C.esenciales.length ? ' <span class="estado e-rojo">Falta definir los esenciales en Más → Calendario de abastecimiento.</span>' : '');
+  }
+
   /* ================= ADMIN: corte ================= */
   async function vCorte() {
     if (S.corte) return pintarCorte();
     V('<div class="vacio"><div class="spinner"></div></div>');
     await intentar(async () => {
-      const [imps, cortes] = await Promise.all([api('importesAvis', {}, { silencioso: true }), api('cortes', {}, { silencioso: true })]);
+      const [imps, cortes, cal] = await Promise.all([api('importesAvis', {}, { silencioso: true }), api('cortes', {}, { silencioso: true }), api('calendario', {}, { silencioso: true }).catch(() => null)]);
       if (S.vista !== 'corte') return;
-      const ult = imps[0];
-      V(`<div class="tarjeta"><h2>1. Importar informe AVIS del período</h2>
+      const ult = imps[0]; S.ctCal = cal;
+      const hoy = isoD(new Date()), prox = cal ? cal.fechas.find(x => x.fecha >= hoy) : null;
+      V(`${bannerCalendario()}<div class="tarjeta"><h2>1. Importar informe AVIS del período</h2>
         <p class="muted">En AVIS abra <b>Reportes → Farmacia → Informe Completo de Productos</b> de la bodega dental, seleccione el período, presione <b>Ctrl+A</b> y <b>Ctrl+C</b>, y pegue aquí. También puede subir el informe exportado. Solo se usan los productos de las dos planillas oficiales; el resto se omite.</p>
         <textarea id="avisTxt" placeholder="Pegue aquí el informe completo de AVIS…"></textarea>
         <div class="fila"><div class="col"><label>O suba el informe exportado (Excel, PDF o CSV)</label><input type="file" id="avisPdf" accept=".xls,.xlsx,.csv,.htm,.html,.pdf,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div></div>
@@ -1105,10 +1268,15 @@
         <div class="tarjeta"><h2>2. Generar corte (borrador editable)</h2>
         ${ult ? `<div class="fila"><div class="col"><label>Informe AVIS</label><select id="ctImp">${imps.map(i => `<option value="${i.id}">${fecha(i.desde)} al ${fecha(i.hasta)} (${i.id})</option>`).join('')}</select></div>
           <div class="col"><label>% de seguridad sobre el consumo</label><input type="number" id="ctSeg" min="0" max="300" placeholder="Según configuración (20 %)"></div></div>
-          <p class="muted pequeno">Pedido sugerido = consumo × (1 + % seguridad) − saldo, redondeado hacia arriba y nunca negativo. Consumo y saldo se convierten a la unidad de cada planilla (ej. guantes en cajas de 100).</p>
+          <div class="fila"><div class="col"><label>Tipo de pedido</label><select id="ctTipo" onchange="App.ctTipoCambio()"><option value="CENTRAL" ${prox && prox.tipo === 'REPASO' ? '' : 'selected'}>Pedido central</option><option value="REPASO" ${prox && prox.tipo === 'REPASO' ? 'selected' : ''}>Repaso</option></select></div>
+            <div class="col"><label>Fecha del calendario</label><input type="date" id="ctFecha" value="${prox ? prox.fecha : hoy}" onchange="App.ctTipoCambio()"></div>
+            <div class="col"><label>Días a cubrir</label><input type="number" id="ctDias" min="1" max="120"></div></div>
+          <p class="pequeno" id="ctExpl"></p>
+          <p class="muted pequeno">Pedido sugerido = consumo diario × días a cubrir × (1 + % seguridad) − saldo, redondeado hacia arriba y nunca negativo. El consumo diario sale del informe AVIS (consumo ÷ días del período). Consumo y saldo se convierten a la unidad de cada planilla (ej. guantes en cajas de 100).${prox ? '' : ' <a href="#" onclick="App.ir(\'calendario\');return false">Cargar el calendario de abastecimiento</a>.'}</p>
           <p><button class="btn" onclick="App.crearCorte()">Generar corte</button></p>` : '<p class="muted">Primero importe un informe AVIS.</p>'}</div>
-        <div class="tarjeta"><h2>Cortes anteriores</h2>${cortes.length ? cortes.map(c => `<div class="item-sol"><span><b>${esc(c.id)}</b> · ${fecha(c.desde)} al ${fecha(c.hasta)}<br><span class="muted pequeno">Creado ${fecha(c.creado, true)} por ${esc(c.creado_por)}</span></span>
+        <div class="tarjeta"><h2>Cortes anteriores</h2>${cortes.length ? cortes.map(c => `<div class="item-sol"><span><b>${esc(c.id)}</b> <span class="estado ${TIPO_CAL[c.tipo][1]}">${TIPO_CAL[c.tipo][0]}</span>${c.fecha_entrega ? ' · ' + fecha(c.fecha_entrega) : ''} · informe ${fecha(c.desde)} al ${fecha(c.hasta)}<br><span class="muted pequeno">Creado ${fecha(c.creado, true)} por ${esc(c.creado_por)}</span></span>
           <span><span class="estado ${{ BORRADOR: 'e-amarillo', CONFORME: 'e-azul', ENVIADO_PARCIAL: 'e-azul', ENVIADO_TODO: 'e-verde' }[c.estado] || 'e-gris'}">${esc(c.estado.replace('_', ' '))}</span><br><button class="btn sec chico" style="margin-top:4px" onclick="App.abrirCorte('${c.id}')">Abrir</button></span></div>`).join('') : '<p class="muted">Sin cortes aún.</p>'}</div>`);
+      if ($('#ctTipo')) ctTipoCambio();
     });
   }
   async function importarAvis() {
@@ -1171,13 +1339,13 @@
 
   async function crearCorte() {
     await intentar(async () => {
-      S.corte = await api('crearCorte', { importe_id: $('#ctImp').value, seguridad: $('#ctSeg').value });
-      S.cambiosCorte = {}; S.filtro.corteTab = 'FARMACIA'; pintarCorte();
+      S.corte = await api('crearCorte', { importe_id: $('#ctImp').value, seguridad: $('#ctSeg').value, tipo: $('#ctTipo').value, fecha_entrega: $('#ctFecha').value, dias_cubrir: $('#ctDias').value });
+      S.cambiosCorte = {}; S.filtro.corteTab = S.corte.planillas[0]; S.filtro.soloPedido = S.corte.tipo === 'REPASO'; pintarCorte();
     });
   }
   async function abrirCorte(id) { await intentar(async () => { S.corte = await api('corte', { id }); S.cambiosCorte = {}; S.filtro.corteTab = S.filtro.corteTab || 'FARMACIA'; pintarCorte(); }); }
   function pintarCorte() {
-    const c = S.corte, tab = S.filtro.corteTab || 'FARMACIA', soloPed = S.filtro.soloPedido, edit = c.estado === 'BORRADOR';
+    const c = S.corte, tab = c.planillas.includes(S.filtro.corteTab) ? S.filtro.corteTab : c.planillas[0], soloPed = S.filtro.soloPedido, edit = c.estado === 'BORRADOR';
     const items = c.items.filter(i => i.planilla === tab);
     const tot = pl => c.items.filter(i => i.planilla === pl && i.pedido > 0).length;
     const nCambios = Object.keys(S.cambiosCorte).length;
@@ -1189,7 +1357,7 @@
       const val = f => ch[f] !== undefined ? ch[f] : (i[f] === null ? '' : i[f]);
       const inp = (f, cls) => edit ? `<input class="${cls || 'num'}" ${cls ? 'type="text"' : 'type="number" min="0" step="any"'} value="${esc(val(f))}" onchange="App.editarCorte('${k}','${f}',this.value)">` : esc(f === 'observacion' ? val(f) : num(val(f)));
       const det = i.productos_avis.map(p => `${p.nombre} (consumo ${p.consumo}, saldo ${p.saldo}${p.factor !== 1 ? ', ÷' + p.factor : ''})`).join('\n');
-      filas += `<tr class="${S.cambiosCorte[k] ? 'modificado' : ''}"><td title="${esc(det)}">${esc(i.producto_planilla)}${i.productos_avis.length ? '' : ' <span class="estado e-gris">sin AVIS</span>'}</td><td>${esc(i.unidad)}</td>
+      filas += `<tr class="${S.cambiosCorte[k] ? 'modificado' : ''}${i.esencial === 'NO' ? ' muted' : ''}"><td title="${esc(det)}">${esc(i.producto_planilla)}${i.productos_avis.length ? '' : ' <span class="estado e-gris">sin AVIS</span>'}</td><td>${esc(i.unidad)}</td>
         <td class="num">${inp('consumo')}</td><td class="num">${inp('saldo')}</td><td class="num muted">${num(i.pedido_sugerido)}</td><td class="num">${inp('pedido')}</td>
         <td><span class="punto p-${i.conciliacion.color}" title="${esc(i.conciliacion.texto)}"></span> <span class="pequeno">${i.consumo_app === null ? '' : num(i.consumo_app)}</span></td>
         <td>${esc(i.vencimiento)}</td><td>${inp('observacion', 'obs')}</td></tr>`;
@@ -1197,7 +1365,8 @@
     const archivos = pl => c.archivos && c.archivos[pl] ? `<span class="enlaces"><a href="${c.archivos[pl].sheet_url}" target="_blank">Ver planilla</a><a href="${c.archivos[pl].xlsx_url}" target="_blank">Excel</a><a href="${c.archivos[pl].pdf_url}" target="_blank">PDF</a></span>` : '';
     const env = pl => c.enviado_a && c.enviado_a[pl] ? `<span class="estado e-verde">Enviado ${fecha(c.enviado_a[pl].fecha, true)}</span>` : '';
     V(`<div class="tarjeta"><div class="fila entre"><div><h2 style="margin:0">${esc(c.id)} · ${fecha(c.desde)} al ${fecha(c.hasta)}</h2>
-        <span class="muted">Seguridad ${c.seguridad} % · ${esc(c.estado.replace('_', ' '))}${c.conforme_por ? ' · conforme por ' + esc(c.conforme_por) : ''}</span></div>
+        <span class="estado ${TIPO_CAL[c.tipo][1]}">${TIPO_CAL[c.tipo][0]}</span>${c.fecha_entrega ? ' <b>' + esc(diaLargo(c.fecha_entrega)) + '</b>' : ''}${c.dias_cubrir ? ` · cubre ${c.dias_cubrir} días${c.proximo_central ? ' (hasta el central del ' + fecha(c.proximo_central) + ')' : ''}` : ''}<br>
+        <span class="muted">Seguridad ${c.seguridad} % · ${esc(c.estado.replace('_', ' '))}${c.conforme_por ? ' · conforme por ' + esc(c.conforme_por) : ''}${c.tipo === 'REPASO' ? ' · solo esenciales; el resto queda en 0' : ''}</span></div>
         <button class="btn sec chico" onclick="App.salirCorte()">← Volver</button></div>
       <div class="fila" style="margin-top:10px">
         ${edit ? `<button class="btn chico" ${nCambios ? '' : 'disabled'} onclick="App.guardarCorte()">Guardar cambios${nCambios ? ' (' + nCambios + ')' : ''}</button>
@@ -1205,10 +1374,10 @@
           <button class="btn peligro chico" onclick="App.eliminarCorte()">Eliminar borrador</button>`
         : `<button class="btn ok chico" onclick="App.enviarCorteForm()">✉ Enviar por correo</button>${c.estado !== 'ENVIADO_TODO' ? '<button class="btn sec chico" onclick="App.reabrirCorte()">Reabrir para editar</button>' : ''}`}
         <button class="btn sec chico" onclick="App.verFaltantes('${String(c.desde).slice(0, 10)}','${String(c.hasta).slice(0, 10)}')">🚫 No despachado en el período</button></div>
-      ${!edit ? `<p>Farmacia/Droguería: ${archivos('FARMACIA')} ${env('FARMACIA')}<br>Bodega Central: ${archivos('BODEGA')} ${env('BODEGA')}</p>` : ''}</div>
+      ${!edit ? `<p>${c.planillas.map(pl => (pl === 'FARMACIA' ? 'Farmacia/Droguería: ' : 'Bodega Central: ') + archivos(pl) + ' ' + env(pl)).join('<br>')}</p>` : ''}</div>
       <div class="chips" style="margin-bottom:8px">
-        <button class="chip ${tab === 'FARMACIA' ? 'activo' : ''}" onclick="App.filtrar('corteTab','FARMACIA')">Farmacia / Droguería (${tot('FARMACIA')} con pedido)</button>
-        <button class="chip ${tab === 'BODEGA' ? 'activo' : ''}" onclick="App.filtrar('corteTab','BODEGA')">Bodega Central (${tot('BODEGA')} con pedido)</button>
+        ${c.planillas.includes('FARMACIA') ? `<button class="chip ${tab === 'FARMACIA' ? 'activo' : ''}" onclick="App.filtrar('corteTab','FARMACIA')">Farmacia / Droguería (${tot('FARMACIA')} con pedido)</button>` : ''}
+        ${c.planillas.includes('BODEGA') ? `<button class="chip ${tab === 'BODEGA' ? 'activo' : ''}" onclick="App.filtrar('corteTab','BODEGA')">Bodega Central (${tot('BODEGA')} con pedido)</button>` : ''}
         <button class="chip ${soloPed ? 'activo' : ''}" onclick="App.filtrar('soloPedido',${!soloPed})">Solo con pedido</button></div>
       ${`<div class="leyenda"><span><span class="punto p-verde"></span> AVIS y app coinciden</span><span><span class="punto p-amarillo"></span> diferencia ≤20 %</span><span><span class="punto p-rojo"></span> diferencia >20 %</span><span><span class="punto p-gris"></span> sin datos de la app</span><span>Mantenga el dedo o el mouse sobre el producto para ver los nombres AVIS que suma.</span></div>
       <div class="tabla-wrap"><table><thead><tr><th>Producto (planilla oficial)</th><th>Unidad</th><th class="num">Consumo</th><th class="num">Saldo</th><th class="num">Sugerido</th><th class="num">Pedido</th><th>Entregado app</th><th>Vence</th><th>Observación</th></tr></thead><tbody>${filas}</tbody></table></div>`}`);
@@ -1233,14 +1402,15 @@
   function enviarCorteForm() {
     const c = S.corte;
     modal(`<h2>Enviar planillas por correo</h2>
-      <label class="check"><input type="checkbox" id="evF" ${c.enviado_a && c.enviado_a.FARMACIA ? '' : 'checked'}> Planilla Farmacia → ${esc(c.destinatarios.FARMACIA || 'falta correo en Configuración')}</label>
-      <label class="check"><input type="checkbox" id="evB" ${c.enviado_a && c.enviado_a.BODEGA ? '' : 'checked'}> Planilla Bodega Central → ${esc(c.destinatarios.BODEGA || 'falta correo en Configuración')}</label>
+      <p class="muted">${TIPO_CAL[c.tipo][0]}${c.fecha_entrega ? ' · ' + esc(diaLargo(c.fecha_entrega)) : ''}</p>
+      ${c.planillas.includes('FARMACIA') ? `<label class="check"><input type="checkbox" id="evF" ${c.enviado_a && c.enviado_a.FARMACIA ? '' : 'checked'}> Planilla Farmacia → ${esc(c.destinatarios.FARMACIA || 'falta correo en Configuración')}</label>` : ''}
+      ${c.planillas.includes('BODEGA') ? `<label class="check"><input type="checkbox" id="evB" ${c.enviado_a && c.enviado_a.BODEGA ? '' : 'checked'}> Planilla Bodega Central → ${esc(c.destinatarios.BODEGA || 'falta correo en Configuración')}</label>` : ''}
       <label>Mensaje adicional (opcional)</label><textarea id="evMsg"></textarea>
       <p class="muted pequeno">Se adjuntan Excel y PDF. Van con copia a los correos configurados y a su correo.</p>
       <div class="fila"><button class="btn ok col" onclick="App.enviarCorte()">Enviar</button><button class="btn sec col" onclick="App.cerrarModal()">Cancelar</button></div>`);
   }
   async function enviarCorte() {
-    const planillas = []; if ($('#evF').checked) planillas.push('FARMACIA'); if ($('#evB').checked) planillas.push('BODEGA');
+    const planillas = []; if ($('#evF') && $('#evF').checked) planillas.push('FARMACIA'); if ($('#evB') && $('#evB').checked) planillas.push('BODEGA');
     if (!planillas.length) return toast('Seleccione al menos una planilla.', true);
     await intentar(async () => { S.corte = await api('enviarCorte', { id: S.corte.id, planillas, mensaje: $('#evMsg').value }); cerrarModal(); toast('Correo enviado.'); pintarCorte(); });
   }
@@ -1722,6 +1892,7 @@
       puede('REPORTES') ? c('reportes', '📈 Consumo y cumplimiento', 'Quién pide en plazo, qué se consume y por box.') : '',
       puede('SOLICITUDES') ? c('guias', '📄 Guías de despacho AVIS', 'Cargar las guías de AVIS para rebajar las solicitudes, ver lo que no se despachó y los cambios de producto.') : '',
       puede('SOLICITUDES') ? c('preparar', '🖨 Preparación semanal', 'Lista de la semana por box, turno y programa para preparar en bodega, imprimir y marcar como entregado.') : '',
+      puede('CORTE') ? c('calendario', '📅 Calendario de abastecimiento', 'Fechas de pedido central y repaso, productos esenciales del repaso y avisos.') : '',
       (puede('REPORTES') || puede('CORTE') || puede('CONSOLIDADO')) && !navItems().some(n => n[0] === 'consolidado') ? c('consolidado', '📋 Consolidación solo de la App', 'Lo solicitado y entregado por la app (sin AVIS), en el orden de las planillas oficiales, para descargar.') : '',
       esAdmin() ? c('usuarios', '👥 Usuarios y permisos', 'Accesos, vigencia de contratos, permisos de la encargada de bodega.') : '',
       esAdmin() ? c('config', '⚙️ Configuración', 'Correos de Droguería y Bodega Central, % de seguridad, modo de plazos.') : '',
@@ -1863,7 +2034,7 @@
   const CAMPOS_CFG = [['NOMBRE_UNIDAD', 'Nombre de la unidad (aparece en correos e informes)'], ['NOMBRE_DROGUERIA', 'Nombre destinatario Droguería'], ['CORREO_DROGUERIA', 'Correo encargado/a de Droguería (planilla Farmacia)'],
     ['NOMBRE_BODEGA_CENTRAL', 'Nombre destinatario Bodega Central'], ['CORREO_BODEGA_CENTRAL', 'Correo encargada de Bodega Central Dental'], ['CORREOS_COPIA', 'Correos en copia de todos los envíos (separados por coma)'],
     ['CORREOS_AVISO_SOLICITUD', 'Correos que reciben aviso de cada nueva solicitud de TONS (vacío = sin aviso)'], ['SEGURIDAD_PCT', '% de seguridad para el pedido sugerido'],
-    ['BOXES', 'Lugares de entrega (separados por coma)'], ['SILLONES', 'Sillones de AVIS y su box (para leer las guías de despacho; ej.: SILLON 1=Box 11)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos']];
+    ['BOXES', 'Lugares de entrega (separados por coma)'], ['SILLONES', 'Sillones de AVIS y su box (para leer las guías de despacho; ej.: SILLON 1=Box 11)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos'], ['CORREOS_AVISO_CALENDARIO', 'Correos adicionales para el aviso de pedido central y repaso (separados por coma)']];
   async function vConfig() {
     V('<div class="vacio"><div class="spinner"></div></div>');
     await intentar(async () => {
@@ -1903,9 +2074,9 @@
   }
   async function instalarApp() { if (!S.instalar) return; S.instalar.prompt(); await S.instalar.userChoice; S.instalar = null; render(); }
 
-  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias };
+  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias, calendario: vCalendario };
 
-  window.App = { edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
+  window.App = { calCampo, calQuitar, calAgregar, calBuscar, calEsencial, calProponer, calNinguno, calPlanillas, guardarCalendario, guardarEsenciales, importarCalendario, ctTipoCambio, mostrarRM, edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
     atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Registrar que no se entregó nada de esta solicitud?')) confirmarAtencion(id, true); },
     importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,
