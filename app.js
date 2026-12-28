@@ -16,7 +16,7 @@
   const num = v => (v === null || v === undefined || v === '') ? '' : (Math.round(Number(v) * 100) / 100).toLocaleString('es-CL');
   const fecha = (iso, hora) => { if (!iso) return ''; const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/); if (!m) return iso; return m[3] + '/' + m[2] + '/' + m[1] + (hora && m[4] ? ' ' + m[4] + ':' + m[5] : ''); };
   const hoyISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-  const APP_VERSION = '1.9.5';
+  const APP_VERSION = '1.9.7';
   const esAdmin = () => S.usuario && S.usuario.rol === 'ADMIN';
   const puede = p => !!(S.usuario && (S.usuario.permisos || (S.usuario.rol === 'ADMIN' ? ['PEDIR', 'SOLICITUDES', 'RECEPCION', 'CORTE', 'CONSOLIDADO', 'CATALOGO', 'REPORTES', 'PLAZOS'] : ['PEDIR'])).includes(p));
   const esGestor = () => S.usuario && S.usuario.rol !== 'USUARIO';
@@ -123,7 +123,7 @@
   }
   const TITULOS = { catalogo: 'Solicitar insumos', carrito: 'Mi solicitud', mis: 'Mis pedidos', perfil: 'Mi perfil', bandeja: 'Solicitudes a bodega', corte: 'Corte y pedidos',
     recepcion: 'Recepción de despachos', catadmin: 'Catálogo AVIS', usuarios: 'Usuarios y permisos', config: 'Configuración', mas: 'Más opciones',
-    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal', guias: 'Guías de despacho AVIS', calendario: 'Calendario de abastecimiento' };
+    plazos: 'Plazos de pedido', reportes: 'Consumo y cumplimiento', consolidado: 'Consolidación solo de la App', preparar: 'Preparación semanal', guias: 'Guías de despacho AVIS', calendario: 'Calendario de abastecimiento', desempeno: 'Desempeño en pedidos' };
 
   function render() {
     const app = $('#app');
@@ -1951,6 +1951,7 @@
       puede('PEDIR') ? c('mis', '📋 Mis pedidos', 'Estado de mis solicitudes.') : '',
       puede('PLAZOS') ? c('plazos', '⏰ Plazos de pedido', 'Fechas y horas límite para que las TONS soliciten.') : '',
       puede('REPORTES') ? c('reportes', '📈 Consumo y cumplimiento', 'Quién pide en plazo, qué se consume y por box.') : '',
+      puede('REPORTES') ? c('desempeno', '📋 Desempeño en pedidos', 'Respaldo para calificaciones: plazos, uso de recursos y regularidad de cada funcionario/a.') : '',
       puede('SOLICITUDES') ? c('guias', '📄 Guías de despacho AVIS', 'Cargar las guías de AVIS para rebajar las solicitudes, ver lo que no se despachó y los cambios de producto.') : '',
       puede('SOLICITUDES') ? c('preparar', '🖨 Preparación semanal', 'Lista de la semana por box, turno y programa para preparar en bodega, imprimir y marcar como entregado.') : '',
       puede('CORTE') ? c('calendario', '📅 Calendario de abastecimiento', 'Fechas de pedido central y repaso, productos esenciales del repaso y avisos.') : '',
@@ -2052,6 +2053,213 @@
     });
   }
 
+  /* ================= Desempeño en pedidos (respaldo para calificaciones) ================= */
+  const SEM_TXT = { VERDE: ['Cumple', 'e-verde', [30, 125, 69], [221, 243, 229]], AMARILLO: ['Cumple parcialmente', 'e-amarillo', [138, 98, 0], [255, 243, 204]], ROJO: ['No cumple', 'e-rojo', [180, 35, 24], [253, 227, 225]], GRIS: ['Sin datos', 'e-gris', [91, 107, 124], [238, 241, 245]] };
+  const chipSem = (s, txt) => `<span class="estado ${SEM_TXT[s][1]}">${txt}</span>`;
+  const pctTxt = p => p === null || p === undefined ? '—' : p + ' %';
+  const decTxt = v => v === null || v === undefined ? '—' : String(v.toFixed ? v.toFixed(2) : v).replace('.', ',');
+  const ddmm = ymd => { const m = String(ymd).match(/^\d{4}-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[1] : ymd; };
+  const semRango = w => ddmm(w.semana) + '–' + ddmm(w.hasta);
+  const ESTADO_SEM = { PEDIDO: ['Pidió', 'e-verde'], CUBIERTA: ['Cubierta por el pedido anterior', 'e-azul'], SIN: ['Sin pedido', 'e-rojo'], AUSENTE: ['Ausente', 'e-gris'], FUERA: ['No evaluada', 'e-gris'] };
+  /** Textos de cada factor, los mismos en pantalla y en el PDF. */
+  function textosDesempeno(p, R) {
+    const I = p.indicaciones, U = p.uso, Rs = p.responsabilidad, base = I.en_plazo + I.fuera_plazo;
+    const ind = !I.solicitudes ? 'No registró solicitudes en el período.'
+      : !base ? `Registró ${I.solicitudes} solicitudes, pero en esas fechas no había plazos de pedido definidos, por lo que no se puede evaluar el cumplimiento del plazo.`
+      : `Realizó ${I.en_plazo} de ${base} solicitudes dentro del plazo de pedido (${I.pct_en_plazo} %).` + (I.fuera_plazo ? ` ${I.fuera_plazo} ${I.fuera_plazo === 1 ? 'fue' : 'fueron'} fuera de plazo${I.urgentes_fuera ? `, ${I.urgentes_fuera} de ellas marcadas como urgentes` : ''}.` : '')
+        + (I.plazos_periodo ? ` Pidió en ${I.plazos_con_pedido} de los ${I.plazos_periodo} plazos semanales en que le correspondía.` : '');
+    const uso = !U.pedidos_evaluados ? 'No hay pedidos con referencia suficiente para comparar con lo habitual del equipo.'
+      : `De ${U.pedidos_evaluados} pedidos evaluados (cada producto en cada semana), ${U.pedidos_evaluados - U.sobre_lo_habitual} estuvieron dentro de lo habitual del equipo (${U.pct_habitual} %)`
+        + (U.sobre_lo_habitual ? ` y ${U.sobre_lo_habitual} superaron ${String(R.umbral).replace('.', ',')} veces lo habitual.` : '.')
+        + ` Índice de uso: ${decTxt(U.indice)} (1,00 = igual a la mediana del equipo; 2,00 = el doble).`
+        + (U.indice !== null && U.indice < 0.6 && Rs.semanas_sin_pedido ? ' Un índice bajo junto con semanas sin pedido sugiere que se usaron insumos de otro box.' : '');
+    const frec = R.frecuencia === 'SEMANAL' ? 'cada semana' : 'al menos cada dos semanas';
+    const resp = !Rs.semanas_evaluadas ? 'No hay semanas evaluables en el período (ausencias o fuera de contrato).'
+      : `Pidió en ${Rs.semanas_con_pedido} de ${Rs.semanas_evaluadas} semanas evaluadas. Con la frecuencia esperada (${frec}) quedaron cubiertas ${Rs.semanas_cubiertas} (${Rs.cobertura} %).`
+        + (Rs.semanas_sin_pedido ? ` ${Rs.semanas_sin_pedido} ${Rs.semanas_sin_pedido === 1 ? 'semana quedó' : 'semanas quedaron'} sin pedido propio; la mayor brecha fue de ${Rs.brecha_max} ${Rs.brecha_max === 1 ? 'semana' : 'semanas seguidas'} sin pedir.` : ' No hubo semanas sin pedido.')
+        + (Rs.semanas_ausente ? ` Se excluyeron ${Rs.semanas_ausente} ${Rs.semanas_ausente === 1 ? 'semana' : 'semanas'} de ausencia${p.horario ? ' según la app Horario' : ''}.` : '');
+    return { ind, uso, resp };
+  }
+  async function vDesempeno() {
+    const h = new Date(), d = new Date(h.getTime() - 89 * 864e5);
+    const ops = (v, l, x) => l.map(([a, b]) => `<option value="${a}" ${String(a) === String(x) ? 'selected' : ''}>${b}</option>`).join('');
+    V(`<div class="tarjeta"><h2>📋 Desempeño en pedidos</h2>
+      <p class="muted">Respaldo para las calificaciones, por funcionario/a y período: <b>cumplimiento de indicaciones</b> (pedir dentro del plazo), <b>uso de recursos</b> (cantidades acordes al uso habitual del equipo) y <b>responsabilidad</b> (pedir cada semana o cada dos semanas para su box).</p>
+      <div class="fila"><div class="col"><label>Desde</label><input type="date" id="dsD" value="${S.dsD || isoD(d)}"></div><div class="col"><label>Hasta</label><input type="date" id="dsH" value="${S.dsH || isoD(h)}"></div></div>
+      <div class="fila"><div class="col"><label>Frecuencia esperada de pedido</label><select id="dsF">${ops('', [['QUINCENAL', 'Al menos cada dos semanas'], ['SEMANAL', 'Cada semana']], S.dsF || 'QUINCENAL')}</select></div>
+        <div class="col"><label>Sobre lo habitual desde</label><select id="dsU">${ops('', [['1.5', '1,5 veces lo habitual'], ['2', '2 veces (el doble)'], ['3', '3 veces']], S.dsU || '2')}</select></div></div>
+      <label class="check"><input type="checkbox" id="dsS" ${S.dsS ? 'checked' : ''}> Calcular lo habitual solo con el período evaluado (sin pedidos anteriores, por ejemplo una marcha blanca)</label>
+      <p><button class="btn" onclick="App.generarDesempeno()">Ver informe</button></p></div><div id="dsOut"></div>`);
+    if (S.desemp) pintarDesempeno();
+  }
+  async function generarDesempeno() {
+    S.dsD = $('#dsD').value; S.dsH = $('#dsH').value; S.dsF = $('#dsF').value; S.dsU = $('#dsU').value; S.dsS = $('#dsS').checked;
+    $('#dsOut').innerHTML = '<div class="vacio"><div class="spinner"></div></div>';
+    await intentar(async () => { S.desemp = await api('desempeno', { desde: S.dsD, hasta: S.dsH, frecuencia: S.dsF, umbral: S.dsU, solo_periodo: S.dsS }, { silencioso: true }); pintarDesempeno(); });
+  }
+  function pintarDesempeno() {
+    const R = S.desemp, el = $('#dsOut'); if (!el || !R) return;
+    const fila = (p, k) => `<tr style="cursor:pointer" onclick="App.verDesempeno(${k})"><td><b>${esc(p.nombre)}</b><br><span class="muted pequeno">${esc(p.cargo)}${p.ausencias.length ? ' · ' + p.ausencias.length + ' ausencia' + (p.ausencias.length > 1 ? 's' : '') : ''}</span></td>
+      <td>${chipSem(p.indicaciones.semaforo, pctTxt(p.indicaciones.pct_en_plazo))}<br><span class="muted pequeno">${p.indicaciones.en_plazo}/${p.indicaciones.en_plazo + p.indicaciones.fuera_plazo} en plazo</span></td>
+      <td>${chipSem(p.uso.semaforo, pctTxt(p.uso.pct_habitual))}<br><span class="muted pequeno">índice ${decTxt(p.uso.indice)} · ${p.uso.sobre_lo_habitual} sobre lo habitual</span></td>
+      <td>${chipSem(p.responsabilidad.semaforo, pctTxt(p.responsabilidad.cobertura))}<br><span class="muted pequeno">${p.responsabilidad.semanas_sin_pedido} sem. sin pedido · brecha ${p.responsabilidad.brecha_max}</span></td>
+      <td class="num">${p.responsabilidad.semanas_evaluadas}</td></tr>`;
+    el.innerHTML = `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Resumen ${fecha(R.desde)} al ${fecha(R.hasta)}</h2>
+        <span class="fila" style="gap:6px"><button class="btn sec chico" onclick="App.pdfDesempeno()">🖨 PDF de todos</button><button class="btn sec chico" onclick="App.excelDesempeno()">⬇ Excel</button></span></div>
+      ${R.ajustado ? `<p class="aviso">La primera solicitud registrada en la app es del ${fecha(R.primera_solicitud)}: el informe parte desde esa fecha.</p>` : ''}
+      ${R.horario.conectado ? `<p class="pequeno">🗓 Jornada, ausencias y feriados tomados de la <a href="${R.horario.url}" target="_blank">app Horario</a> · ${R.horario.asociados} de ${R.personas.length} asociados${R.horario.sin_asociar.length ? ` · <b style="color:var(--rojo)">sin asociar: ${R.horario.sin_asociar.map(esc).join(', ')}</b>` : ''} <button class="btn sec chico" onclick="App.asociarHorarioForm()">Asociar nombres</button></p>`
+        : `<p class="muted pequeno">🗓 Ausencias solo las registradas a mano. ${esc(R.horario.motivo || '')}</p>`}
+      ${R.solo_periodo ? `<p class="muted pequeno">Lo habitual de cada producto se calcula solo con los pedidos desde el ${fecha(R.inicio_referencia)}.</p>` : ''}
+      ${!R.hay_plazos ? '<p class="aviso">No hay plazos de pedido definidos: el cumplimiento del plazo no se puede evaluar (Más → Plazos de pedido).</p>' : ''}
+      <div class="leyenda"><span><span class="punto p-verde"></span> Cumple</span><span><span class="punto p-amarillo"></span> Cumple parcialmente</span><span><span class="punto p-rojo"></span> No cumple</span><span><span class="punto p-gris"></span> Sin datos</span></div>
+      <div class="tabla-wrap"><table><thead><tr><th>Funcionario/a</th><th>Indicaciones<br><span class="pequeno">% en plazo</span></th><th>Uso de recursos<br><span class="pequeno">% dentro de lo habitual</span></th><th>Responsabilidad<br><span class="pequeno">% semanas cubiertas</span></th><th class="num">Semanas evaluadas</th></tr></thead>
+      <tbody>${R.personas.map(fila).join('') || '<tr><td colspan="5" class="muted">No hay funcionarios para evaluar en el período.</td></tr>'}</tbody></table></div>
+      <p class="muted pequeno">Semáforos: indicaciones ≥ 90 % cumple y 70–89 % parcial; uso de recursos y responsabilidad ≥ 90 % cumple y 75–89 % parcial. Toque un nombre para ver el detalle, registrar ausencias o imprimir su informe.</p></div>
+      <div id="dsDet"></div>`;
+    if (S.dsSel !== undefined && R.personas[S.dsSel]) verDesempeno(S.dsSel);
+  }
+  function verDesempeno(k) {
+    const R = S.desemp, p = R.personas[k]; if (!p) return; S.dsSel = k;
+    const T = textosDesempeno(p, R), U = p.uso;
+    $('#dsDet').innerHTML = `<div class="tarjeta"><div class="fila entre"><h2 style="margin:0">${esc(p.nombre)}</h2>
+        <span class="fila" style="gap:6px"><button class="btn sec chico" onclick="App.ausenciasForm(${k})">📅 Ausencias (${p.ausencias.length})</button><button class="btn chico" onclick="App.pdfDesempeno(${k})">🖨 PDF de ${esc(p.nombre.split(' ')[0])}</button></span></div>
+      <p class="muted pequeno">${esc(p.cargo)} · evaluado del ${fecha(p.evaluado_desde)} al ${fecha(p.evaluado_hasta)}${R.horario.conectado ? ' · en el Horario: ' + (p.horario ? esc(p.horario) : '<b style="color:var(--rojo)">sin asociar</b>') : ''}</p>
+      ${p.ausencias.length ? `<p class="pequeno"><b>Ausencias:</b> ${p.ausencias.map(a => esc(a.motivo) + ' ' + fecha(a.desde) + (a.hasta !== a.desde ? '–' + fecha(a.hasta) : '') + (a.horas ? ' ' + a.horas : '') + ' <span class="muted">(' + (a.fuente === 'Horario' ? 'Horario' : 'a mano') + ')</span>').join(' · ')}</p>` : ''}
+      <h3>1. Cumplimiento de indicaciones de jefatura ${chipSem(p.indicaciones.semaforo, SEM_TXT[p.indicaciones.semaforo][0])}</h3><p>${esc(T.ind)}</p>
+      <h3>2. Uso de recursos ${chipSem(U.semaforo, SEM_TXT[U.semaforo][0])}</h3><p>${esc(T.uso)}</p>
+      ${U.patron.length ? `<details><summary>Lo que pide por semana comparado con lo habitual (${U.patron.length} productos)</summary><div class="tabla-wrap"><table><thead><tr><th>Producto</th><th class="num">Pedidos</th><th class="num">Promedio por semana</th><th class="num">Habitual del equipo</th><th class="num">Veces</th></tr></thead><tbody>
+        ${U.patron.map(x => `<tr><td>${esc(x.producto)}</td><td class="num">${x.pedidos}</td><td class="num">${num(x.promedio_semana)}</td><td class="num">${num(x.habitual)}</td><td class="num">${x.veces > R.umbral ? '<b style="color:var(--rojo)">' + decTxt(x.veces) + '</b>' : decTxt(x.veces)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+      ${U.altos.length ? `<details><summary>Pedidos sobre lo habitual (${U.altos.length})</summary><div class="tabla-wrap"><table><thead><tr><th>Semana</th><th>Producto</th><th class="num">Pedido</th><th class="num">Semanas que cubre</th><th class="num">Por semana</th><th class="num">Habitual</th><th class="num">Veces</th></tr></thead><tbody>
+        ${U.altos.map(x => `<tr><td>${fecha(x.semana)}</td><td>${esc(x.producto)}</td><td class="num">${num(x.cantidad)}</td><td class="num">${x.cubre}</td><td class="num">${num(x.por_semana)}</td><td class="num">${num(x.habitual)}</td><td class="num"><b>${decTxt(x.veces)}</b></td></tr>`).join('')}</tbody></table></div></details>` : ''}
+      <h3>3. Responsabilidad ${chipSem(p.responsabilidad.semaforo, SEM_TXT[p.responsabilidad.semaforo][0])}</h3><p>${esc(T.resp)}</p>
+      <div class="chips" style="flex-wrap:wrap">${p.semanas.filter(w => w.estado !== 'FUERA').map(w => `<span class="estado ${ESTADO_SEM[w.estado][1]}" title="${ESTADO_SEM[w.estado][0]}${w.motivo ? ' · ' + esc(w.motivo) : ''}${w.jornada !== undefined ? ' · ' + w.jornada + ' días de jornada, ' + num(w.ausente) + ' de ausencia' : ''}${w.solicitudes.length ? ' · ' + w.solicitudes.join(', ') : ''}">${semRango(w)} ${w.estado === 'PEDIDO' ? '✔' : w.estado === 'SIN' ? '✖' : w.estado === 'CUBIERTA' ? '↺' : '—'}</span>`).join(' ')}</div>
+      <p class="muted pequeno">✔ pidió · ↺ cubierta por el pedido de la semana anterior · ✖ sin pedido · — ausente</p>
+      <details><summary>Solicitudes del período (${p.solicitudes.length})</summary><div class="tabla-wrap"><table><thead><tr><th>Fecha</th><th>Solicitud</th><th>Plazo</th><th>Prioridad</th><th>Box · turno · programa</th><th class="num">Productos</th></tr></thead><tbody>
+        ${p.solicitudes.map(s => `<tr><td>${fecha(s.fecha, true)}</td><td>${esc(s.id)}</td><td>${s.en_plazo === 'SI' ? chipSem('VERDE', 'En plazo') : s.en_plazo === 'NO' ? chipSem('ROJO', 'Fuera de plazo') : chipSem('GRIS', 'Sin plazo')}</td><td>${s.prioridad === 'URGENTE' ? '<b style="color:var(--rojo)">Urgente</b>' : 'Normal'}</td><td class="pequeno">${esc([s.box, s.turno, s.programa].filter(Boolean).join(' · '))}</td><td class="num">${s.productos}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Sin solicitudes.</td></tr>'}</tbody></table></div></details></div>`;
+    $('#dsDet').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  async function ausenciasForm(k) {
+    const p = S.desemp.personas[k];
+    await intentar(async () => {
+      const A = await api('ausencias', { usuario_id: p.usuario_id });
+      const deH = p.ausencias.filter(a => a.fuente === 'Horario');
+      modal(`<h2>Ausencias de ${esc(p.nombre)}</h2><p class="muted">${S.desemp.horario.conectado && p.horario ? 'Las ausencias de la app Horario se toman solas; aquí se agregan solo las que no estén ahí. No se evalúan las semanas con ausencia en el 60 % o más de sus días de jornada.' : 'Las semanas con 3 días hábiles o más de ausencia no se evalúan (feriado legal, licencia, permiso, capacitación…).'}</p>
+        ${deH.length ? `<h3>Desde la app Horario</h3>${deH.map(a => `<div class="item-sol"><span>${esc(a.motivo)} · ${fecha(a.desde)}${a.hasta !== a.desde ? ' al ' + fecha(a.hasta) : ''}${a.horas ? ' · ' + a.horas : ''}</span><span class="muted pequeno">${a.dias} día${a.dias > 1 ? 's' : ''}</span></div>`).join('')}<h3>Registradas a mano</h3>` : ''}
+        ${A.ausencias.map(a => `<div class="item-sol"><span>${esc(a.motivo)} · ${fecha(a.desde)} al ${fecha(a.hasta)}<br><span class="muted pequeno">Registrada por ${esc(a.registrado_por)}</span></span><button class="btn peligro chico" onclick="App.eliminarAusencia('${a.id}',${k})">✕</button></div>`).join('') || '<p class="muted">Sin ausencias registradas.</p>'}
+        <h3>Agregar</h3><div class="fila"><div class="col"><label>Desde</label><input type="date" id="auD"></div><div class="col"><label>Hasta</label><input type="date" id="auH"></div></div>
+        <label>Motivo</label><select id="auM">${A.motivos.map(m => `<option>${esc(m)}</option>`).join('')}</select>
+        <div class="fila" style="margin-top:10px"><button class="btn sec" onclick="App.cerrarModal()">Cerrar</button><button class="btn ok" onclick="App.guardarAusencia(${k})">＋ Agregar ausencia</button></div>`);
+    });
+  }
+  async function asociarHorarioForm() {
+    await intentar(async () => {
+      const H = await api('horarioEstado');
+      if (!H.conectado) return toast(H.motivo, true);
+      S.horEq = H;
+      const ops = u => `<option value="">${u.horario && !u.manual ? 'Automático: ' + esc(u.horario) : 'Sin asociar'}</option>` + H.personas.map(n => `<option value="${esc(n)}" ${u.manual && u.horario === n ? 'selected' : ''}>${esc(n)}</option>`).join('') + `<option value="-" ${u.sin_horario ? 'selected' : ''}>No está en el Horario</option>`;
+      modal(`<h2>Asociar con la app Horario</h2><p class="muted">Cada usuario de pedidos se asocia a su nombre en el Horario. La app lo hace sola cuando el nombre coincide; elija a mano los que no coinciden.</p>
+        <div class="tabla-wrap"><table><thead><tr><th>Usuario en Pedidos</th><th>Persona en el Horario</th></tr></thead><tbody>
+        ${H.usuarios.map((u, i) => `<tr><td>${esc(u.nombre)}${u.activo ? '' : ' <span class="muted pequeno">(inactivo)</span>'}</td><td><select data-u="${u.usuario_id}" style="padding:6px">${ops(u)}</select></td></tr>`).join('')}</tbody></table></div>
+        <div class="fila" style="margin-top:10px"><button class="btn sec" onclick="App.cerrarModal()">Cancelar</button><button class="btn ok" onclick="App.guardarAsociacionHorario()">Guardar</button></div>`);
+    });
+  }
+  async function guardarAsociacionHorario() {
+    const eq = {}; document.querySelectorAll('#modal select[data-u]').forEach(x => { eq[x.dataset.u] = x.value; });
+    await intentar(async () => { await api('guardarEquivalenciasHorario', { equivalencias: eq }); cerrarModal(); toast('Asociación guardada. Recalculando…'); await generarDesempeno(); });
+  }
+  async function guardarAusencia(k) {
+    const p = S.desemp.personas[k];
+    await intentar(async () => { await api('guardarAusencia', { usuario_id: p.usuario_id, desde: $('#auD').value, hasta: $('#auH').value, motivo: $('#auM').value }); toast('Ausencia registrada. Recalculando…'); S.dsSel = k; await generarDesempeno(); ausenciasForm(k); });
+  }
+  async function eliminarAusencia(id, k) {
+    await intentar(async () => { await api('eliminarAusencia', { id }); S.dsSel = k; await generarDesempeno(); ausenciasForm(k); });
+  }
+  /** Informe en PDF: una persona por sección (desde una hoja nueva), listo para adjuntar a la calificación. */
+  async function pdfDesempeno(k) {
+    const R = S.desemp; if (!R) return;
+    const lista = k === undefined ? R.personas : [R.personas[k]];
+    if (!lista.length) return toast('No hay funcionarios en el informe.', true);
+    await intentar(async () => {
+      await cargarPDF();
+      const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'pt', format: 'letter', orientation: 'portrait' });
+      const M = 40, W = 612, H = 792, AZUL = [31, 78, 121], TIT = [36, 89, 145], GRIS = [90, 90, 90];
+      const limpio = t => String(t == null ? '' : t).replace(/[→⟶]/g, '>').replace(/[✔]/g, 'Sí').replace(/[^\x00-\xFF‘’“”–—…•]/g, '');
+      const frec = R.frecuencia === 'SEMANAL' ? 'cada semana' : 'al menos cada dos semanas';
+      const conCab = new Set();
+      const cab = () => {
+        const pn = doc.getCurrentPageInfo().pageNumber; if (conCab.has(pn)) return; conCab.add(pn);
+        doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text(limpio(R.unidad), M, M + 10);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.text('Desempeño en la solicitud de insumos', M, M + 24);
+        doc.text('Período ' + fecha(R.desde) + ' al ' + fecha(R.hasta), W - M, M + 10, { align: 'right' }); doc.text('Emitido ' + fecha(R.generado, true), W - M, M + 24, { align: 'right' });
+        doc.setDrawColor(...AZUL); doc.setLineWidth(1.4); doc.line(M, M + 32, W - M, M + 32);
+      };
+      const parrafo = (txt, y, tam = 10.5) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(tam); doc.setTextColor(20); const l = doc.splitTextToSize(limpio(txt), W - 2 * M); if (y + l.length * tam * 1.3 > H - M - 20) { doc.addPage(); cab(); y = M + 52; } doc.text(l, M, y, { maxWidth: W - 2 * M, align: 'justify' }); return y + l.length * tam * 1.3; };
+      const titulo = (t, y, s) => { if (y > H - M - 90) { doc.addPage(); cab(); y = M + 56; } doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5); doc.setTextColor(...TIT); doc.text(limpio(t), M, y);
+        if (s) { const tx = SEM_TXT[s][0], w = doc.getTextWidth(limpio(t)) + 10; doc.setFontSize(9); const tw = doc.getTextWidth(tx) + 12; doc.setFillColor(...SEM_TXT[s][3]); doc.roundedRect(M + w, y - 10, tw, 14, 3, 3, 'F'); doc.setTextColor(...SEM_TXT[s][2]); doc.text(tx, M + w + 6, y); }
+        return y + 14; };
+      const tabla = (y, head, body, cols, extra) => { doc.autoTable(Object.assign({ startY: y, margin: { left: M, right: M, top: M + 48, bottom: M + 20 }, head: [head], body, theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 9, textColor: 20, cellPadding: 3.5, lineColor: [170, 170, 170], lineWidth: 0.5, valign: 'middle' },
+        headStyles: { fillColor: [230, 237, 245], textColor: 20, fontStyle: 'bold' }, columnStyles: cols || {}, didDrawPage: () => cab() }, extra || {}));
+        return doc.lastAutoTable.finalY + 16; };
+      lista.forEach((p, i) => {
+        if (i) doc.addPage(); cab();
+        const T = textosDesempeno(p, R);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.setTextColor(...TIT); doc.text(limpio(p.nombre), M, M + 62);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(...GRIS);
+        let y = M + 80;
+        doc.text(limpio((p.cargo ? p.cargo + ' · ' : '') + 'Período evaluado: ' + fecha(p.evaluado_desde) + ' al ' + fecha(p.evaluado_hasta) + ' · frecuencia esperada: ' + frec), M, y);
+        if (p.ausencias.length) { y += 14; const al = doc.splitTextToSize(limpio('Ausencias' + (p.horario ? ' (app Horario y registradas a mano)' : '') + ': ' + p.ausencias.map(a => a.motivo + ' ' + fecha(a.desde) + (a.hasta !== a.desde ? ' al ' + fecha(a.hasta) : '') + (a.horas ? ' ' + a.horas : '')).join('; ')), W - 2 * M); doc.text(al, M, y); y += (al.length - 1) * 13; }
+        y += 18;
+        const res = [['1. Cumplimiento de indicaciones de jefatura', 'Solicitudes dentro del plazo de pedido', pctTxt(p.indicaciones.pct_en_plazo), p.indicaciones.semaforo],
+          ['2. Uso de recursos', 'Pedidos dentro de lo habitual del equipo', pctTxt(p.uso.pct_habitual) + (p.uso.indice !== null ? ' (índice ' + decTxt(p.uso.indice) + ')' : ''), p.uso.semaforo],
+          ['3. Responsabilidad', 'Semanas cubiertas con pedido propio', pctTxt(p.responsabilidad.cobertura), p.responsabilidad.semaforo]];
+        y = tabla(y, ['Factor', 'Indicador', 'Resultado', 'Evaluación'], res.map(r => [r[0], r[1], r[2], SEM_TXT[r[3]][0]]), { 0: { cellWidth: 170, fontStyle: 'bold' }, 2: { cellWidth: 92, halign: 'center' }, 3: { cellWidth: 96, halign: 'center', fontStyle: 'bold' } },
+          { styles: { font: 'helvetica', fontSize: 10, textColor: 20, cellPadding: 5, lineColor: [170, 170, 170], lineWidth: 0.5, valign: 'middle' },
+            didParseCell: d => { if (d.section === 'body' && d.column.index === 3) { const s = res[d.row.index][3]; d.cell.styles.fillColor = SEM_TXT[s][3]; d.cell.styles.textColor = SEM_TXT[s][2]; } } });
+        y = titulo('1. Cumplimiento de indicaciones de jefatura', y + 4, p.indicaciones.semaforo); y = parrafo(T.ind, y + 2) + 6;
+        if (p.solicitudes.length) y = tabla(y, ['Fecha', 'Solicitud', 'Plazo', 'Prioridad', 'Box · turno · programa'], p.solicitudes.map(s => [fecha(s.fecha, true), s.id, s.en_plazo === 'SI' ? 'En plazo' : s.en_plazo === 'NO' ? 'Fuera de plazo' : 'Sin plazo', s.prioridad === 'URGENTE' ? 'Urgente' : 'Normal', limpio([s.box, s.turno, s.programa].filter(Boolean).join(' · '))]),
+          { 0: { cellWidth: 88 }, 1: { cellWidth: 66 }, 2: { cellWidth: 74 }, 3: { cellWidth: 56 } }, { didParseCell: d => { if (d.section === 'body' && (d.cell.raw === 'Fuera de plazo' || d.cell.raw === 'Urgente')) { d.cell.styles.textColor = [180, 35, 24]; d.cell.styles.fontStyle = 'bold'; } } });
+        y = titulo('2. Uso de recursos', y + 2, p.uso.semaforo); y = parrafo(T.uso, y + 2) + 6;
+        if (p.uso.patron.length) y = tabla(y, ['Producto', 'Pedidos', 'Promedio por semana', 'Habitual del equipo', 'Veces'], p.uso.patron.slice(0, 12).map(x => [limpio(x.producto), x.pedidos, num(x.promedio_semana), num(x.habitual), decTxt(x.veces)]),
+          { 1: { cellWidth: 46, halign: 'right' }, 2: { cellWidth: 70, halign: 'right' }, 3: { cellWidth: 70, halign: 'right' }, 4: { cellWidth: 44, halign: 'right' } },
+          { didParseCell: d => { if (d.section === 'body' && d.column.index === 4 && Number(String(d.cell.raw).replace(',', '.')) > R.umbral) { d.cell.styles.textColor = [180, 35, 24]; d.cell.styles.fontStyle = 'bold'; } } });
+        y = titulo('3. Responsabilidad', y + 2, p.responsabilidad.semaforo); y = parrafo(T.resp, y + 2) + 6;
+        const sems = p.semanas.filter(w => w.estado !== 'FUERA'), filas = [];
+        for (let j = 0; j < sems.length; j += 3) filas.push([0, 1, 2].flatMap(c => { const w = sems[j + c]; return w ? [semRango(w), ESTADO_SEM[w.estado][0] + (w.motivo ? ' (' + w.motivo + ')' : '')] : ['', '']; }));
+        if (filas.length) y = tabla(y, ['Semana', 'Estado', 'Semana', 'Estado', 'Semana', 'Estado'], filas.map(f => f.map(limpio)), { 0: { cellWidth: 62 }, 2: { cellWidth: 62 }, 4: { cellWidth: 62 } },
+          { didParseCell: d => { if (d.section === 'body' && d.column.index % 2 === 1) { const t = String(d.cell.raw); if (t.indexOf('Cubierta') === 0) { d.cell.styles.fillColor = [232, 240, 248]; d.cell.styles.textColor = [31, 78, 121]; return; } const s = t === 'Pidió' ? 'VERDE' : t === 'Sin pedido' ? 'ROJO' : t ? 'GRIS' : null; if (s) { d.cell.styles.fillColor = SEM_TXT[s][3]; d.cell.styles.textColor = SEM_TXT[s][2]; } } } });
+        const metodo = `Cómo lo calculé: el plazo es el definido en la app para cada semana (solicitud hecha entre la apertura y la hora límite). Para el uso de recursos llevé cada pedido a cantidad por semana, dividiéndolo por las semanas transcurridas desde el pedido anterior (de 1 a 4), y lo comparé con la mediana del equipo para ese producto en ${R.solo_periodo ? 'el período evaluado' : 'los ' + R.parametros.VENTANA_REF_DIAS + ' días previos'}; un pedido es «sobre lo habitual» si supera ${String(R.umbral).replace('.', ',')} veces esa mediana. Para la responsabilidad, una semana está cubierta si hubo pedido propio ${R.frecuencia === 'SEMANAL' ? 'en ella' : 'en ella o en la semana anterior'}. ${R.horario.conectado ? 'Tomé la jornada, las ausencias y los feriados de la app Horario: no evalué las semanas con ausencia en el 60 % o más de los días de jornada de la persona, ni las que quedan fuera del contrato.' : 'No evalué las semanas con 3 o más días hábiles de ausencia ni las que quedan fuera del contrato.'}${R.solo_periodo ? ' Lo habitual se calculó solo con los pedidos del período evaluado.' : ''} Semáforos: indicaciones cumple con 90 % o más y parcial entre 70 y 89 %; uso y responsabilidad cumplen con 90 % o más y parcial entre 75 y 89 %.`;
+        if (y > H - M - 150) { doc.addPage(); cab(); y = M + 56; }
+        doc.setFontSize(8.5); doc.setTextColor(...GRIS); doc.setFont('helvetica', 'normal'); const ml = doc.splitTextToSize(limpio(metodo), W - 2 * M); doc.text(ml, M, y + 4, { maxWidth: W - 2 * M, align: 'justify' }); y += ml.length * 11 + 50;
+        const an = (W - 2 * M - 40) / 2;
+        [['Jefatura Unidad Dental', M], ['Funcionario/a (toma conocimiento)', M + an + 40]].forEach(([t, x]) => { doc.setDrawColor(0); doc.setLineWidth(0.8); doc.line(x, y, x + an, y); doc.setFontSize(10); doc.setTextColor(0); doc.text(t, x + an / 2, y + 14, { align: 'center' }); });
+      });
+      const n = doc.getNumberOfPages();
+      for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(140); doc.text('Página ' + i + ' de ' + n, W - M, H - 18, { align: 'right' }); }
+      const nom = 'Desempeno_pedidos_' + (lista.length === 1 ? lista[0].nombre.replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ]+/g, '_') + '_' : '') + R.desde + '_al_' + R.hasta + '.pdf';
+      doc.save(nom); toast('PDF descargado: ' + nom);
+    });
+  }
+  async function excelDesempeno() {
+    const R = S.desemp; if (!R) return;
+    await intentar(async () => {
+      await cargarXLSX();
+      const wb = XLSX.utils.book_new(), hoja = (n, filas, anchos) => { const ws = XLSX.utils.aoa_to_sheet(filas); ws['!cols'] = anchos.map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, n); };
+      hoja('Resumen', [['Período', fecha(R.desde) + ' al ' + fecha(R.hasta), 'Frecuencia esperada', R.frecuencia === 'SEMANAL' ? 'Cada semana' : 'Al menos cada dos semanas', 'Sobre lo habitual desde', R.umbral + ' veces'], [],
+        ['Funcionario/a', 'Cargo', 'Evaluado desde', 'Evaluado hasta', 'Solicitudes', 'En plazo', 'Fuera de plazo', 'Urgentes', '% en plazo', 'Indicaciones', 'Pedidos evaluados', 'Sobre lo habitual', '% dentro de lo habitual', 'Índice de uso', 'Uso de recursos',
+          'Semanas evaluadas', 'Semanas con pedido', 'Semanas sin pedido', 'Semanas ausente', 'Mayor brecha (semanas)', '% semanas cubiertas', 'Responsabilidad']].concat(R.personas.map(p => [p.nombre, p.cargo, fecha(p.evaluado_desde), fecha(p.evaluado_hasta),
+          p.indicaciones.solicitudes, p.indicaciones.en_plazo, p.indicaciones.fuera_plazo, p.indicaciones.urgentes, p.indicaciones.pct_en_plazo, SEM_TXT[p.indicaciones.semaforo][0],
+          p.uso.pedidos_evaluados, p.uso.sobre_lo_habitual, p.uso.pct_habitual, p.uso.indice, SEM_TXT[p.uso.semaforo][0],
+          p.responsabilidad.semanas_evaluadas, p.responsabilidad.semanas_con_pedido, p.responsabilidad.semanas_sin_pedido, p.responsabilidad.semanas_ausente, p.responsabilidad.brecha_max, p.responsabilidad.cobertura, SEM_TXT[p.responsabilidad.semaforo][0]])),
+        [26, 14, 12, 12, 10, 9, 12, 9, 10, 18, 12, 12, 14, 10, 18, 12, 12, 12, 12, 12, 12, 18]);
+      hoja('Semanas', [['Funcionario/a', 'Semana desde', 'Semana hasta', 'Estado', 'Motivo', 'Días de jornada', 'Días de ausencia', 'Solicitudes']].concat(R.personas.flatMap(p => p.semanas.filter(w => w.estado !== 'FUERA').map(w => [p.nombre, fecha(w.semana), fecha(w.hasta), ESTADO_SEM[w.estado][0], w.motivo || '', w.jornada === undefined ? '' : w.jornada, w.ausente === undefined ? '' : w.ausente, w.solicitudes.join(', ')]))), [26, 12, 12, 30, 24, 12, 12, 30]);
+      hoja('Ausencias', [['Funcionario/a', 'Motivo', 'Desde', 'Hasta', 'Horas', 'Fuente']].concat(R.personas.flatMap(p => p.ausencias.map(a => [p.nombre, a.motivo, fecha(a.desde), fecha(a.hasta), a.horas || '', a.fuente === 'Horario' ? 'App Horario' : 'Registrada a mano']))), [26, 30, 12, 12, 12, 18]);
+      hoja('Sobre lo habitual', [['Funcionario/a', 'Semana', 'Producto', 'Pedido', 'Semanas que cubre', 'Por semana', 'Habitual del equipo', 'Veces', 'Solicitudes']].concat(R.personas.flatMap(p => p.uso.altos.map(x => [p.nombre, fecha(x.semana), x.producto, x.cantidad, x.cubre, x.por_semana, x.habitual, x.veces, x.solicitudes.join(', ')]))), [26, 12, 44, 10, 12, 12, 14, 8, 24]);
+      hoja('Solicitudes', [['Funcionario/a', 'Fecha', 'Solicitud', 'Plazo', 'Prioridad', 'Box', 'Turno', 'Programa', 'Productos', 'Estado']].concat(R.personas.flatMap(p => p.solicitudes.map(s => [p.nombre, fecha(s.fecha, true), s.id, s.en_plazo === 'SI' ? 'En plazo' : s.en_plazo === 'NO' ? 'Fuera de plazo' : 'Sin plazo', s.prioridad === 'URGENTE' ? 'Urgente' : 'Normal', s.box, s.turno, s.programa, s.productos, s.estado]))), [26, 16, 12, 14, 10, 10, 12, 22, 10, 12]);
+      XLSX.writeFile(wb, 'Desempeno_pedidos_' + R.desde + '_al_' + R.hasta + '.xlsx');
+    });
+  }
+
   /* ================= Reporte de consumo y cumplimiento ================= */
   async function vReportes() {
     const h = new Date(), dsd = new Date(h.getTime() - 29 * 864e5), f = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -2095,7 +2303,7 @@
   const CAMPOS_CFG = [['NOMBRE_UNIDAD', 'Nombre de la unidad (aparece en correos e informes)'], ['NOMBRE_DROGUERIA', 'Nombre destinatario Droguería'], ['CORREO_DROGUERIA', 'Correo encargado/a de Droguería (planilla Farmacia)'],
     ['NOMBRE_BODEGA_CENTRAL', 'Nombre destinatario Bodega Central'], ['CORREO_BODEGA_CENTRAL', 'Correo encargada de Bodega Central Dental'], ['CORREOS_COPIA', 'Correos en copia de todos los envíos (separados por coma)'],
     ['CORREOS_AVISO_SOLICITUD', 'Correos que reciben aviso de cada nueva solicitud de TONS (vacío = sin aviso)'], ['SEGURIDAD_PCT', '% de seguridad para el pedido sugerido'],
-    ['BOXES', 'Lugares de entrega (separados por coma)'], ['SILLONES', 'Sillones de AVIS y su box (para leer las guías de despacho; ej.: SILLON 1=Box 11)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos'], ['CORREOS_AVISO_CALENDARIO', 'Correos adicionales para el aviso de pedido central y repaso (separados por coma)']];
+    ['BOXES', 'Lugares de entrega (separados por coma)'], ['SILLONES', 'Sillones de AVIS y su box (para leer las guías de despacho; ej.: SILLON 1=Box 11)'], ['TURNOS', 'Turnos que se eligen al solicitar (separados por coma)'], ['PROGRAMAS', 'Programas que se eligen al solicitar (separados por coma)'], ['AVISO_VIGENCIA_DIAS', 'Días de anticipación para avisar vencimiento de accesos'], ['CORREOS_AVISO_CALENDARIO', 'Correos adicionales para el aviso de pedido central y repaso (separados por coma)'], ['HORARIO_PLANILLA', 'Planilla de la app Horario (enlace o ID): jornada y ausencias para el informe de desempeño']];
   async function vConfig() {
     V('<div class="vacio"><div class="spinner"></div></div>');
     await intentar(async () => {
@@ -2135,9 +2343,9 @@
   }
   async function instalarApp() { if (!S.instalar) return; S.instalar.prompt(); await S.instalar.userChoice; S.instalar = null; render(); }
 
-  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias, calendario: vCalendario };
+  const VISTAS = { catalogo: vCatalogo, carrito: vCarrito, mis: vMis, perfil: vPerfil, bandeja: vBandeja, corte: vCorte, recepcion: vRecepcion, catadmin: () => vCatAdmin(), usuarios: vUsuarios, config: vConfig, mas: vMas, plazos: vPlazos, reportes: vReportes, consolidado: vConsolidado, preparar: vPreparar, guias: vGuias, calendario: vCalendario, desempeno: vDesempeno };
 
-  window.App = { calCampo, calQuitar, calAgregar, calBuscar, calEsencial, calProponer, calNinguno, calPlanillas, guardarCalendario, guardarEsenciales, importarCalendario, ctTipoCambio, mostrarRM, edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
+  window.App = { asociarHorarioForm, guardarAsociacionHorario, generarDesempeno, verDesempeno, ausenciasForm, guardarAusencia, eliminarAusencia, pdfDesempeno, excelDesempeno, calCampo, calQuitar, calAgregar, calBuscar, calEsencial, calProponer, calNinguno, calPlanillas, guardarCalendario, guardarEsenciales, importarCalendario, ctTipoCambio, mostrarRM, edSinCambio, quitarAjustes, abrirGuiaSalida, edCambiarProd, edAceptarCambio, editarSolicitudForm, edCant, edQuitar, edAgregar, guardarEdicionSol, buscarSolGuia, agregarSolGuia, editarGuia, geLinea, geQuitarLinea, geAgregarLinea, geElegir, geBuscar, geAgregarSol, geSimular, geGuardar, cerrarEditorGuia, leerGuias, elegirSolGuia, aplicarGuia, aplicarTodasGuias, anularGuia, verFaltantes, excelFaltantes, login, logout, cambiarClave, ir, refrescar, buscar, buscarAdmin, categoria, filtrar, sumar, fijar, verFoto, cerrarModal, vaciarCarrito, enviarSolicitud, anular,
     atender, confirmarAtencion, semana, irSemana, entregarGrupoForm, entregarGrupo, imprimirPreparacion, excelPreparacion, marcarGrupo, marcarTodos, rechazar: id => { if (confirm('¿Registrar que no se entregó nada de esta solicitud?')) confirmarAtencion(id, true); },
     importarAvis, crearCorte, abrirCorte, editarCorte, guardarCorte: () => guardarCorte(false), conformarCorte, reabrirCorte, eliminarCorte, eliminarCorteOk, rehacerCorteForm, rehacerCorte, salirCorte, enviarCorteForm, enviarCorte,
     leerDespacho, crearRecepcion, abrirRecepcion, editarRecep, guardarRecepcion: () => guardarRecepcion(false), cerrarRecepcion, salirRecepcion, enviarRecepcionForm, enviarRecepcion,
